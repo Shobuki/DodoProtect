@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DodoProtect</title>
+    <style>
+      :root { color-scheme: light dark; font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: #f3f5f8; color: #172033; }
+      main { width: min(100%, 680px); margin: 0 auto; padding: 30px 26px 26px; }
+      header { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
+      .mark { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 14px; background: #155eef; color: white; font-size: 22px; font-weight: 700; }
+      h1 { margin: 0; font-size: 22px; letter-spacing: -.3px; }
+      .subtitle { margin: 3px 0 0; color: #5e6b82; font-size: 13px; }
+      section { background: #fff; border: 1px solid #dfe4ed; border-radius: 14px; padding: 20px; box-shadow: 0 5px 20px #26334d0a; margin: 14px 0; }
+      h2 { margin: 0 0 16px; font-size: 15px; }
+      label { display: block; margin: 13px 0 6px; color: #39455b; font-size: 13px; font-weight: 600; }
+      input, select { width: 100%; min-height: 40px; border: 1px solid #c9d1df; border-radius: 8px; padding: 9px 11px; font: inherit; outline: none; background: #fff; color: #172033; }
+      input:focus, select:focus { border-color: #155eef; box-shadow: 0 0 0 3px #155eef20; }
+      label.checkbox { display: flex; align-items: flex-start; gap: 9px; margin: 13px 0 0; }
+      label.checkbox input { flex: 0 0 17px; width: 17px; min-height: 17px; margin: 2px 0 0; padding: 0; }
+      button { min-height: 39px; border: 0; border-radius: 8px; padding: 9px 14px; font: inherit; font-weight: 650; cursor: pointer; }
+      button:disabled { cursor: default; opacity: .48; }
+      .primary { color: #fff; background: #155eef; }
+      .secondary { color: #243149; background: #e9edf4; }
+      .danger { color: #a32626; background: #fbe7e7; }
+      .actions { display: flex; gap: 9px; margin-top: 18px; }
+      .status { display: flex; align-items: center; gap: 9px; margin: 0; font-weight: 650; }
+      .dot { width: 9px; height: 9px; border-radius: 50%; background: #8994a7; }
+      .dot[data-state="connected"] { background: #159447; }
+      .dot[data-state="connected-with-warning"] { background: #d99000; }
+      .dot[data-state="connecting"], .dot[data-state="waiting-for-saml"], .dot[data-state="authenticating"] { background: #d99000; }
+      .dot[data-state="failed"] { background: #d03636; }
+      .help { margin: 10px 0 0; color: #66738a; font-size: 12px; }
+      .warning { border-left: 3px solid #e1a431; padding-left: 11px; }
+      .callback { display: none; }
+      .callback.show { display: block; }
+      .log { height: 150px; overflow: auto; padding: 10px; border-radius: 8px; background: #111827; color: #d8e0ef; font: 12px/1.45 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .error { min-height: 18px; margin: 8px 0 0; color: #b42318; font-size: 13px; }
+      @media (prefers-color-scheme: dark) {
+        body { background: #141923; color: #e8edf7; }
+        section { background: #1d2533; border-color: #313c50; box-shadow: none; }
+        .subtitle, .help { color: #a9b5c9; }
+        label { color: #d2daea; }
+        input, select { background: #111722; border-color: #414d62; color: #eff4ff; }
+        .secondary { color: #e8edf7; background: #313c50; }
+        .warning { color: #f6d894; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="mark" aria-hidden="true">GP</div>
+        <div>
+          <h1>DodoProtect</h1>
+          <p class="subtitle">Windows connection preview</p>
+        </div>
+      </header>
+
+      <section>
+        <h2>VPN connection</h2>
+        <form id="connect-form">
+          <label for="portal">Portal address</label>
+          <input id="portal" name="portal" autocomplete="url" placeholder="vpn.example.com" required />
+          <label for="username">Username</label>
+          <input id="username" name="username" autocomplete="username" required />
+          <label for="password">Password <span style="font-weight:400">(if your portal asks for one)</span></label>
+          <input id="password" name="password" type="password" autocomplete="current-password" />
+          <label for="route-mode">VPN network mode</label>
+          <select id="route-mode" name="route-mode">
+            <option value="portal">Use portal routes and DNS (existing mode)</option>
+            <option value="intermediate-host">Route only to an intermediate server</option>
+          </select>
+          <label for="gateway-mode">Gateway selection</label>
+          <select id="gateway-mode" name="gateway-mode">
+            <option value="manual">Choose a gateway after sign-in</option>
+            <option value="auto">Automatic (portal priority)</option>
+          </select>
+          <p class="help">Manual mode shows the gateways supplied by your portal after sign-in.</p>
+          <div id="intermediate-route-fields" hidden>
+            <label for="intermediate-host">Intermediate server IPv4 address</label>
+            <input id="intermediate-host" name="intermediate-host" inputmode="decimal" placeholder="10.37.34.180 (example)" />
+            <p class="help">Only this host gets a route through the VPN. Windows DNS and other portal routes stay unchanged. Termius can continue handling the port forwards.</p>
+          </div>
+          <label class="checkbox" for="hip-report"><input id="hip-report" type="checkbox" /><span>Send a generated HIP device report when connecting</span></label>
+          <p class="help">The report can include your username and domain, device name and ID, Windows version, network adapters and addresses, plus Defender and firewall status when available. It is sent to your VPN portal if requested. Some organizations require it; leave it unchecked unless your administrator asks for it.</p>
+          <div class="actions">
+            <button class="primary" id="connect" type="submit">Connect</button>
+            <button class="danger" id="disconnect" type="button" disabled>Disconnect</button>
+          </div>
+          <p class="error" id="form-error" role="alert"></p>
+        </form>
+      </section>
+
+      <section>
+        <p class="status"><span class="dot" id="status-dot" data-state="disconnected"></span><span id="status-text">Disconnected</span></p>
+        <p class="help warning" id="network-mode-notice">The VPN applies the routes and DNS settings from your portal to Windows. The optional SOCKS5 listener is for apps you configure, but it does not isolate Windows routing from other apps.</p>
+      </section>
+
+      <section>
+        <h2>Windows Firewall access</h2>
+        <p class="help">Add a persistent Windows Defender Firewall rule for <code>gpclient.exe</code> outbound TCP 443. The rule stays until removed. Explicit block rules, antivirus, or organization policies may still deny traffic.</p>
+        <div class="actions">
+          <button class="primary" id="allow-firewall" type="button">Add access rule</button>
+          <button class="secondary" id="remove-firewall" type="button">Remove app rule</button>
+        </div>
+        <p class="status" id="firewall-status" aria-live="polite"></p>
+        <p class="error" id="firewall-error" role="alert"></p>
+      </section>
+
+      <section>
+        <h2>Optional local SOCKS5 proxy</h2>
+        <p class="help">When connected, start a loopback-only proxy at <code>127.0.0.1:1080</code>. It accepts TCP destinations only when Windows currently routes them through this VPN session's Wintun adapter; other destinations fail closed.</p>
+        <p class="help">Configure a browser or database client to use SOCKS5 at this address. The VPN still applies its portal routes and DNS settings to Windows, and the proxy resolves hostnames with Windows DNS.</p>
+        <div class="actions">
+          <button class="primary" id="start-proxy" type="button" disabled>Start SOCKS5 proxy</button>
+          <button class="secondary" id="stop-proxy" type="button" disabled>Stop proxy</button>
+        </div>
+        <p class="status" id="proxy-status" aria-live="polite">Proxy stopped</p>
+        <p class="error" id="proxy-error" role="alert"></p>
+      </section>
+
+      <section class="callback" id="callback-section">
+        <h2>Complete browser sign-in</h2>
+        <p class="help" id="callback-help">The VPN is not connected yet. Complete sign-in in your browser. If automatic handoff is unavailable, paste the complete <code>globalprotectcallback://…</code> URL here; the <code>http://127.0.0.1/…</code> link only starts the sign-in page.</p>
+        <label for="callback">Callback URL after sign-in</label>
+        <input id="callback" autocomplete="off" spellcheck="false" placeholder="globalprotectcallback://…" />
+        <div class="actions">
+          <button class="primary" id="submit-callback" type="button">Send callback and continue</button>
+          <button class="secondary" id="open-login" type="button" hidden>Open sign-in page again</button>
+        </div>
+        <p class="status" id="callback-feedback" aria-live="polite"></p>
+        <p class="error" id="callback-error" role="alert"></p>
+      </section>
+
+      <section id="gateway-choice-section" hidden>
+        <h2>Choose VPN gateway</h2>
+        <p class="help">Select one of the gateways returned by your portal.</p>
+        <label for="gateway-choice">Available gateways</label>
+        <select id="gateway-choice"></select>
+        <div class="actions">
+          <button class="primary" id="submit-gateway-choice" type="button">Connect to selected gateway</button>
+        </div>
+        <p class="status" id="gateway-choice-feedback" aria-live="polite"></p>
+        <p class="error" id="gateway-choice-error" role="alert"></p>
+      </section>
+
+      <section>
+        <h2>Connection diagnostics</h2>
+        <p class="help" id="diagnostic-log-path">Creating a local diagnostic log…</p>
+        <p class="help">The log records this app’s VPN, broker, authentication, gateway, route setup, firewall-rule, and SOCKS5 events. For SOCKS5, it records each destination, result, and byte count, but never traffic contents. It does not monitor unrelated Windows apps. Passwords, tokens, callbacks, and one-time local sign-in URLs are redacted. Hostnames, IP addresses, and device details may appear; review the file before sharing.</p>
+        <div class="actions">
+          <button class="secondary" id="open-diagnostic-log-folder" type="button">Open diagnostics folder</button>
+        </div>
+        <p class="error" id="diagnostic-log-error" role="alert"></p>
+      </section>
+
+      <section>
+        <h2>Connection messages</h2>
+        <div class="log" id="log" role="log" aria-live="polite"></div>
+      </section>
+    </main>
+
+    <script>
+      const { invoke } = window.__TAURI__.core;
+      const { listen } = window.__TAURI__.event;
+      const form = document.getElementById("connect-form");
+      const connectButton = document.getElementById("connect");
+      const disconnectButton = document.getElementById("disconnect");
+      const hipReportInput = document.getElementById("hip-report");
+      const gatewayModeSelect = document.getElementById("gateway-mode");
+      const routeModeSelect = document.getElementById("route-mode");
+      const intermediateHostInput = document.getElementById("intermediate-host");
+      const intermediateRouteFields = document.getElementById("intermediate-route-fields");
+      const callbackSection = document.getElementById("callback-section");
+      const gatewayChoiceSection = document.getElementById("gateway-choice-section");
+      const gatewayChoiceSelect = document.getElementById("gateway-choice");
+      const submitGatewayChoiceButton = document.getElementById("submit-gateway-choice");
+      const openDiagnosticLogFolderButton = document.getElementById("open-diagnostic-log-folder");
+      const startProxyButton = document.getElementById("start-proxy");
+      const stopProxyButton = document.getElementById("stop-proxy");
+      const allowFirewallButton = document.getElementById("allow-firewall");
+      const removeFirewallButton = document.getElementById("remove-firewall");
+      const log = document.getElementById("log");
+      const callbackHelp = document.getElementById("callback-help");
+      let loginUrl = "";
+      let state = "disconnected";
+      let proxyAddress = "";
+
+      invoke("diagnostic_log_path").then((path) => {
+        document.getElementById("diagnostic-log-path").textContent = `Full diagnostics are saved to ${path}`;
+      }).catch((error) => {
+        document.getElementById("diagnostic-log-path").textContent = "The diagnostic log is unavailable.";
+        document.getElementById("diagnostic-log-error").textContent = String(error);
+      });
+
+      openDiagnosticLogFolderButton.addEventListener("click", async () => {
+        document.getElementById("diagnostic-log-error").textContent = "";
+        try { await invoke("open_diagnostic_log_folder"); }
+        catch (error) { document.getElementById("diagnostic-log-error").textContent = String(error); }
+      });
+
+      invoke("callback_mode").then((mode) => {
+        if (mode === "automatic") {
+          callbackHelp.textContent = "The VPN is not connected yet. Complete sign-in in your browser. If the browser asks to open DodoProtect, choose Open. The callback should return to this app automatically; if it does not, paste the complete globalprotectcallback:// URL here. Gateway behavior follows the Gateway selection option above. The temporary callback handler is removed when this window closes.";
+        } else {
+          const reason = mode.startsWith("manual:") ? mode.slice("manual:".length).trim() : "";
+          const detail = reason ? ` Reason: ${reason}.` : "";
+          callbackHelp.textContent = `The VPN is not connected yet. Complete sign-in in your browser. Automatic handoff is unavailable.${detail} After sign-in, copy the complete URL that starts with globalprotectcallback:// from the browser address bar and paste it here. Do not copy the http://127.0.0.1/… link; it only starts the sign-in page.`;
+        }
+      }).catch(() => {});
+
+      const statusNames = {
+        connecting: "Starting VPN connection…",
+        "waiting-for-saml": "Not connected — finish browser sign-in",
+        authenticating: "Callback received — connecting VPN…",
+        "waiting-for-gateway-selection": "Choose a VPN gateway",
+        connected: "Connected",
+        "connected-with-warning": "Connected with network setup warning",
+        disconnected: "Disconnected",
+        failed: "Connection ended with an error",
+      };
+
+      function setStatus(next) {
+        state = next;
+        const connected = next === "connected" || next === "connected-with-warning";
+        document.getElementById("status-dot").dataset.state = next;
+        document.getElementById("status-text").textContent = statusNames[next] || next;
+        connectButton.disabled = next === "connecting" || next === "waiting-for-saml" || next === "authenticating" || next === "waiting-for-gateway-selection" || connected;
+        disconnectButton.disabled = next === "disconnected" || next === "failed";
+        startProxyButton.disabled = !connected || Boolean(proxyAddress);
+        stopProxyButton.disabled = !proxyAddress;
+      }
+
+      function setProxyAddress(address) {
+        proxyAddress = address === "stopped" ? "" : address;
+        document.getElementById("proxy-status").textContent = proxyAddress
+          ? `Listening on ${proxyAddress}`
+          : "Proxy stopped";
+        startProxyButton.disabled = state !== "connected" && state !== "connected-with-warning" || Boolean(proxyAddress);
+        stopProxyButton.disabled = !proxyAddress;
+      }
+
+      function updateRouteModeHelp() {
+        const intermediateOnly = routeModeSelect.value === "intermediate-host";
+        intermediateRouteFields.hidden = !intermediateOnly;
+        document.getElementById("network-mode-notice").textContent = intermediateOnly
+          ? `Only ${intermediateHostInput.value || "the selected intermediate host"} is routed through the VPN. Windows DNS and other portal routes stay unchanged.`
+          : "The VPN applies the routes and DNS settings from your portal to Windows. The optional SOCKS5 listener is for apps you configure, but it does not isolate Windows routing from other apps.";
+      }
+
+      routeModeSelect.addEventListener("change", updateRouteModeHelp);
+      intermediateHostInput.addEventListener("input", updateRouteModeHelp);
+      updateRouteModeHelp();
+
+      async function updateFirewallAccess(command, button) {
+        const status = document.getElementById("firewall-status");
+        const error = document.getElementById("firewall-error");
+        error.textContent = "";
+        status.textContent = "Updating Windows Firewall…";
+        allowFirewallButton.disabled = true;
+        removeFirewallButton.disabled = true;
+        try {
+          status.textContent = await invoke(command);
+        } catch (reason) {
+          status.textContent = "";
+          error.textContent = String(reason);
+        } finally {
+          allowFirewallButton.disabled = false;
+          removeFirewallButton.disabled = false;
+          button.focus();
+        }
+      }
+
+      function appendLog(stream, line) {
+        const entry = document.createElement("div");
+        entry.textContent = `${stream === "stderr" ? "" : "out  "}${line}`;
+        log.append(entry);
+        while (log.childElementCount > 250) log.firstElementChild.remove();
+        log.scrollTop = log.scrollHeight;
+      }
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        document.getElementById("form-error").textContent = "";
+        const portal = document.getElementById("portal").value.trim();
+        const username = document.getElementById("username").value.trim();
+        const passwordInput = document.getElementById("password");
+        const password = passwordInput.value;
+        const gatewayMode = gatewayModeSelect.value;
+        const routeMode = routeModeSelect.value;
+        const intermediateHost = intermediateHostInput.value.trim();
+        passwordInput.value = "";
+        log.replaceChildren();
+        callbackSection.classList.remove("show");
+        gatewayChoiceSection.hidden = true;
+        gatewayChoiceSelect.replaceChildren();
+        document.getElementById("gateway-choice-feedback").textContent = "";
+        document.getElementById("gateway-choice-error").textContent = "";
+        loginUrl = "";
+        setStatus("connecting");
+        try {
+          await invoke("start_vpn", {
+            portal,
+            username,
+            password,
+            hipReport: hipReportInput.checked,
+            gatewayMode,
+            routeMode,
+            intermediateHost,
+          });
+        } catch (error) {
+          document.getElementById("form-error").textContent = String(error);
+          setStatus("disconnected");
+        }
+      });
+
+      disconnectButton.addEventListener("click", async () => {
+        document.getElementById("form-error").textContent = "";
+        try {
+          await invoke("stop_vpn");
+          document.getElementById("status-text").textContent = "Disconnect requested…";
+        } catch (error) {
+          document.getElementById("form-error").textContent = String(error);
+        }
+      });
+
+      startProxyButton.addEventListener("click", async () => {
+        document.getElementById("proxy-error").textContent = "";
+        try {
+          const address = await invoke("start_socks_proxy");
+          setProxyAddress(address);
+        } catch (error) {
+          document.getElementById("proxy-error").textContent = String(error);
+        }
+      });
+
+      stopProxyButton.addEventListener("click", async () => {
+        document.getElementById("proxy-error").textContent = "";
+        try {
+          await invoke("stop_socks_proxy");
+          setProxyAddress("stopped");
+        } catch (error) {
+          document.getElementById("proxy-error").textContent = String(error);
+        }
+      });
+
+      allowFirewallButton.addEventListener("click", () => updateFirewallAccess("request_firewall_access", allowFirewallButton));
+      removeFirewallButton.addEventListener("click", () => updateFirewallAccess("remove_firewall_access", removeFirewallButton));
+
+      document.getElementById("submit-callback").addEventListener("click", async () => {
+        document.getElementById("callback-error").textContent = "";
+        const callbackInput = document.getElementById("callback");
+        const callback = callbackInput.value.trim();
+        try {
+          await invoke("submit_callback", { callback });
+          callbackInput.value = "";
+          document.getElementById("callback-feedback").textContent = "Callback sent. The VPN is connecting; wait for the status to show Connected.";
+        } catch (error) {
+          document.getElementById("callback-error").textContent = String(error);
+        }
+      });
+
+      submitGatewayChoiceButton.addEventListener("click", async () => {
+        document.getElementById("gateway-choice-error").textContent = "";
+        document.getElementById("gateway-choice-feedback").textContent = "Sending gateway choice…";
+        submitGatewayChoiceButton.disabled = true;
+        try {
+          await invoke("submit_gateway_choice", { index: Number(gatewayChoiceSelect.value) });
+          gatewayChoiceSection.hidden = true;
+          document.getElementById("gateway-choice-feedback").textContent = "Connecting to the selected gateway…";
+          setStatus("connecting");
+        } catch (error) {
+          document.getElementById("gateway-choice-feedback").textContent = "";
+          document.getElementById("gateway-choice-error").textContent = String(error);
+        } finally {
+          submitGatewayChoiceButton.disabled = false;
+        }
+      });
+
+      document.getElementById("open-login").addEventListener("click", async () => {
+        if (!loginUrl) return;
+        try { await invoke("open_auth_url", { url: loginUrl }); }
+        catch (error) { appendLog("stderr", String(error)); }
+      });
+
+      listen("gpclient-output", (event) => appendLog(event.payload.stream, event.payload.line));
+      listen("gpclient-status", (event) => setStatus(event.payload));
+      listen("gpclient-gateways", (event) => {
+        gatewayChoiceSelect.replaceChildren();
+        for (const choice of event.payload) {
+          const option = document.createElement("option");
+          option.value = String(choice.index);
+          option.textContent = choice.label;
+          gatewayChoiceSelect.append(option);
+        }
+        document.getElementById("gateway-choice-error").textContent = "";
+        document.getElementById("gateway-choice-feedback").textContent = "";
+        gatewayChoiceSection.hidden = event.payload.length === 0;
+        if (event.payload.length > 0) setStatus("waiting-for-gateway-selection");
+      });
+      listen("gpclient-auth-callback", () => {
+        setStatus("authenticating");
+        document.getElementById("callback-feedback").textContent = "Browser callback received. The VPN is connecting; wait for the status to show Connected.";
+      });
+      listen("gpclient-auth-url", (event) => {
+        loginUrl = event.payload;
+        callbackSection.classList.add("show");
+        document.getElementById("open-login").hidden = false;
+        document.getElementById("callback").focus();
+      });
+      listen("gpclient-exit", (event) => {
+        gatewayChoiceSection.hidden = true;
+        if (event.payload !== 0 && state !== "disconnected") setStatus("failed");
+        else setStatus("disconnected");
+        setProxyAddress("stopped");
+      });
+      listen("gpclient-proxy-status", (event) => setProxyAddress(event.payload));
+    </script>
+  </body>
+</html>

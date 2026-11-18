@@ -1,0 +1,31 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "DodoProtect",
+  "version": "3.4.0",
+  "identifier": "com.shobuki.dodoprotect",
+  "build": {
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    },
+    "windows": [
+      {
+        "title": "DodoProtect",
+        "width": 600,
+        "height": 720,
+        "minWidth": 540,
+        "minHeight": 600,
+        "center": true,
+        "resizable": true,
+        "label": "main"
+      }
+    ]
+  },
+  "bundle": {
+    "active": false
+  }
+}
+

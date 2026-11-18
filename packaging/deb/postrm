@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    purge|remove)
+        rm -f \
+            /var/lib/gpclient/gpgui \
+            /var/lib/gpclient/gpgui-nsh \
+            /var/lib/gpclient/scripts/vpnc-script \
+            /var/lib/gpclient/scripts/vpnc-script.metadata ||
+            echo "Warning: failed to remove gpclient runtime files" >&2
+        rmdir /var/lib/gpclient/scripts 2>/dev/null || true
+        rmdir /var/lib/gpclient 2>/dev/null || true
+    ;;
+
+    *)
+    ;;
+esac
+
+exit 0

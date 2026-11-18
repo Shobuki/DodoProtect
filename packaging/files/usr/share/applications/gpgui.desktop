@@ -1,0 +1,12 @@
+[Desktop Entry]
+
+Type=Application
+Name=DodoProtect
+Comment=A GUI client for GlobalProtect VPN
+GenericName=GlobalProtect VPN Client
+Categories=Network;Dialup;
+Exec=/usr/bin/gpclient launch-gui %u
+MimeType=x-scheme-handler/globalprotectcallback;
+Icon=gpgui
+StartupWMClass=com.yuezk.gpgui
+Keywords=GlobalProtect;Openconnect;SAML;connection;VPN;

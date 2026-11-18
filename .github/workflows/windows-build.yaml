@@ -1,0 +1,114 @@
+name: Windows Preview Build
+
+on:
+  pull_request:
+    paths:
+      - 'apps/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+      - 'scripts/build-windows.ps1'
+      - 'docs/windows-build.md'
+      - '.github/workflows/windows-build.yaml'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+      - 'scripts/build-windows.ps1'
+      - 'docs/windows-build.md'
+      - '.github/workflows/windows-build.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Windows preview package
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Set line ending behavior for MSYS2 tools
+        run: git config --global core.autocrlf input
+
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Configure MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install MSYS2 UCRT64 dependencies
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            base-devel
+            autoconf
+            automake
+            libtool
+            patch
+            pkgconf
+            curl
+            unzip
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gnutls
+            mingw-w64-ucrt-x86_64-libxml2
+            mingw-w64-ucrt-x86_64-lz4
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-p11-kit
+            mingw-w64-ucrt-x86_64-nettle
+            mingw-w64-ucrt-x86_64-gmp
+
+      - name: Build and package
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: .\scripts\build-windows.ps1 -Msys2Root $env:MSYS2_ROOT -Configuration release
+
+      - name: Test Windows preview broker output pipes
+        run: cargo test -p dodoprotect-ui --target x86_64-pc-windows-msvc
+
+      - name: Test Windows VPN script process diagnostics
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        shell: pwsh
+        run: |
+          $ucrtBin = Join-Path $env:MSYS2_ROOT 'ucrt64\bin'
+          $msysUsrBin = Join-Path $env:MSYS2_ROOT 'usr\bin'
+          $env:Path = "$ucrtBin;$msysUsrBin;$env:Path"
+          $env:MSYSTEM = 'UCRT64'
+          $env:CC_x86_64_pc_windows_gnu = 'gcc'
+          $env:AR_x86_64_pc_windows_gnu = 'ar'
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = (Join-Path $ucrtBin 'gcc.exe').Replace('\', '/')
+          $pkgConfig = Get-Command 'pkgconf.exe' -ErrorAction SilentlyContinue
+          if (-not $pkgConfig) { $pkgConfig = Get-Command 'pkg-config.exe' -ErrorAction Stop }
+          $env:PKG_CONFIG = $pkgConfig.Source
+          $env:PKG_CONFIG_x86_64_pc_windows_gnu = $pkgConfig.Source
+          $env:PKG_CONFIG_ALLOW_CROSS = '1'
+          $env:PKG_CONFIG_PATH = "$(Join-Path $env:MSYS2_ROOT 'ucrt64\lib\pkgconfig');$(Join-Path $env:MSYS2_ROOT 'ucrt64\share\pkgconfig')"
+          $env:PKG_CONFIG_LIBDIR = $env:PKG_CONFIG_PATH
+          cargo test -p gpapi --target x86_64-pc-windows-gnu session::desktop::network::tests --lib
+          if ($LASTEXITCODE -ne 0) { throw 'The Windows physical-network binding tests failed.' }
+          cargo test -p openconnect --target x86_64-pc-windows-gnu --test windows_script_spawn
+          if ($LASTEXITCODE -ne 0) { throw 'The Windows VPN script process diagnostics test failed.' }
+          cargo test -p gpclient -p gpservice -p gphip --target x86_64-pc-windows-gnu
+          if ($LASTEXITCODE -ne 0) { throw 'The Windows client, broker, or HIP tests failed.' }
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v7
+        with:
+          name: dodoprotect-windows-x86_64-release
+          if-no-files-found: error
+          path: target/dodoprotect-windows-x86_64-release.zip

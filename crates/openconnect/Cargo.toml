@@ -1,0 +1,24 @@
+[package]
+name = "openconnect"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+links = "openconnect"
+
+[dependencies]
+log.workspace = true
+libc = "0.2"
+is_executable.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+
+[build-dependencies]
+cc = "1"
+autotools = "0.2"
+pkg-config = "0.3"
+fs_extra = "1"
+
+[dev-dependencies]
+tempfile = "3"

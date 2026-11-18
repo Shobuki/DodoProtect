@@ -1,0 +1,51 @@
+[package]
+name = "gpclient"
+rust-version.workspace = true
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+common = { path = "../../crates/common" }
+gpapi = { path = "../../crates/gpapi", features = ["clap"] }
+gphip = { path = "../../crates/gphip" }
+openconnect = { path = "../../crates/openconnect" }
+gptunnel = { path = "../../crates/gptunnel" }
+
+anyhow.workspace = true
+clap.workspace = true
+env_logger.workspace = true
+inquire = "0.9"
+log.workspace = true
+ratatui = { version = "=0.30.2", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
+crossterm = { version = "0.29", features = ["use-dev-tty"] }
+strip-ansi-escapes = "0.2"
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio-util.workspace = true
+sysinfo.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+whoami.workspace = true
+directories.workspace = true
+compile-time.workspace = true
+
+[features]
+default = ["webview-auth"]
+webview-auth = ["gpapi/webview-auth"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpvpnc = { path = "../../crates/gpvpnc" }
+
+[target.'cfg(windows)'.dependencies]
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["fs", "signal", "process", "poll", "term"] }
+uzers.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

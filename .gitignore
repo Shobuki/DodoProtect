@@ -1,0 +1,21 @@
+.idea
+.DS_Store
+/target
+.pnpm-store
+.env
+.vendor
+*.tar.xz
+
+.cargo
+.build
+SNAPSHOT
+SOURCE_COMMIT
+
+# Tauri generated files
+gen
+
+# Nix files
+result
+
+# Packages & test assets
+*.ipa

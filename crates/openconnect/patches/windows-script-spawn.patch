@@ -1,0 +1,183 @@
+diff --git a/script.c b/script.c
+index 97a0216e..5a9a71a6 100644
+--- a/script.c
++++ b/script.c
+@@ -26,6 +26,7 @@
+ #include <fcntl.h>
+ #ifdef _WIN32
+ #include <process.h>
++#include <windows.h>
+ #define getpid _getpid
+ #else
+ #include <sys/wait.h>
+@@ -563,6 +564,97 @@ static const char *script_engine(const char *path) {
+ 	return "cscript.exe";
+ }
+ 
++static HANDLE duplicate_inheritable_handle(HANDLE source, DWORD null_access)
++{
++	HANDLE duplicate = NULL;
++	SECURITY_ATTRIBUTES sa;
++
++	if (source && source != INVALID_HANDLE_VALUE &&
++	    DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(),
++			    &duplicate, 0, TRUE, DUPLICATE_SAME_ACCESS))
++		return duplicate;
++
++	/* STARTF_USESTDHANDLES requires all three handles to be valid and inheritable. */
++	sa.nLength = sizeof(sa);
++	sa.lpSecurityDescriptor = NULL;
++	sa.bInheritHandle = TRUE;
++	return CreateFileW(L"NUL", null_access, FILE_SHARE_READ | FILE_SHARE_WRITE,
++			   &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
++}
++
++static BOOL create_script_process(wchar_t *command, wchar_t *environment,
++				  DWORD flags, PROCESS_INFORMATION *process,
++				  DWORD *spawn_error)
++{
++	STARTUPINFOEXW si_ex;
++	HANDLE stdio[3] = { NULL, NULL, NULL };
++	LPPROC_THREAD_ATTRIBUTE_LIST attributes = NULL;
++	SIZE_T attributes_size = 0;
++	BOOL attributes_initialized = FALSE;
++	BOOL prepared = FALSE;
++	BOOL created = FALSE;
++	DWORD error = ERROR_SUCCESS;
++	int i;
++
++	memset(&si_ex, 0, sizeof(si_ex));
++	si_ex.StartupInfo.cb = sizeof(si_ex);
++	si_ex.StartupInfo.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
++	si_ex.StartupInfo.wShowWindow = SW_HIDE;
++	stdio[0] = duplicate_inheritable_handle(GetStdHandle(STD_INPUT_HANDLE), GENERIC_READ);
++	stdio[1] = duplicate_inheritable_handle(GetStdHandle(STD_OUTPUT_HANDLE), GENERIC_WRITE);
++	stdio[2] = duplicate_inheritable_handle(GetStdHandle(STD_ERROR_HANDLE), GENERIC_WRITE);
++	if (stdio[0] != INVALID_HANDLE_VALUE && stdio[1] != INVALID_HANDLE_VALUE &&
++	    stdio[2] != INVALID_HANDLE_VALUE &&
++	    InitializeProcThreadAttributeList(NULL, 1, 0, &attributes_size) == FALSE &&
++	    GetLastError() == ERROR_INSUFFICIENT_BUFFER && attributes_size) {
++		attributes = malloc(attributes_size);
++		if (attributes && InitializeProcThreadAttributeList(attributes, 1, 0,
++									  &attributes_size)) {
++			attributes_initialized = TRUE;
++			si_ex.lpAttributeList = attributes;
++			prepared = UpdateProcThreadAttribute(attributes, 0,
++							     PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
++							     stdio, sizeof(stdio), NULL, NULL);
++		}
++	}
++
++	if (prepared) {
++		si_ex.StartupInfo.hStdInput = stdio[0];
++		si_ex.StartupInfo.hStdOutput = stdio[1];
++		si_ex.StartupInfo.hStdError = stdio[2];
++		created = CreateProcessW(NULL, command, NULL, NULL, TRUE,
++					 flags | EXTENDED_STARTUPINFO_PRESENT,
++					 environment, NULL, &si_ex.StartupInfo, process);
++		if (!created)
++			error = GetLastError();
++	}
++
++	if (attributes_initialized)
++		DeleteProcThreadAttributeList(attributes);
++	free(attributes);
++	for (i = 0; i < 3; i++) {
++		if (stdio[i] && stdio[i] != INVALID_HANDLE_VALUE)
++			CloseHandle(stdio[i]);
++	}
++
++	/* Keep VPN startup working if standard-handle capture is unavailable. */
++	if (!prepared) {
++		STARTUPINFOW si;
++		memset(&si, 0, sizeof(si));
++		si.cb = sizeof(si);
++		si.dwFlags = STARTF_USESHOWWINDOW;
++		si.wShowWindow = SW_HIDE;
++		created = CreateProcessW(NULL, command, NULL, NULL, FALSE, flags,
++					 environment, NULL, &si, process);
++		if (!created)
++			error = GetLastError();
++	}
++
++	if (!created && spawn_error)
++		*spawn_error = error;
++	return created;
++}
++
+ int script_config_tun(struct openconnect_info *vpninfo, const char *reason)
+ {
+ 	wchar_t *script_w;
+@@ -571,8 +663,8 @@ int script_config_tun(struct openconnect_info *vpninfo, const char *reason)
+ 	int ret;
+ 	char *cmd;
+ 	PROCESS_INFORMATION pi;
+-	STARTUPINFOW si;
+-	DWORD cpflags, exit_status;
++	DWORD cpflags, exit_status = STILL_ACTIVE, spawn_error = ERROR_SUCCESS;
++	int spawn_failed = 0;
+ 
+ 	if (vpninfo->configure_tun && !vpninfo->script_tun) {
+ 		ret = vpninfo->configure_tun(vpninfo->configure_tun_data, reason,
+@@ -586,12 +678,6 @@ int script_config_tun(struct openconnect_info *vpninfo, const char *reason)
+ 	if (!vpninfo->vpnc_script || vpninfo->script_tun)
+ 		return 0;
+ 
+-	memset(&si, 0, sizeof(si));
+-	si.cb = sizeof(si);
+-	/* probably superfluous */
+-	si.dwFlags = STARTF_USESHOWWINDOW;
+-	si.wShowWindow = SW_HIDE;
+-
+ 	script_setenv(vpninfo, "reason", reason, 0, 0);
+ 
+ 	if (asprintf(&cmd, "%s \"%s\"", script_engine(vpninfo->vpnc_script), vpninfo->vpnc_script) == -1)
+@@ -616,8 +702,7 @@ int script_config_tun(struct openconnect_info *vpninfo, const char *reason)
+ 	if (!GetConsoleWindow())
+ 		cpflags |= CREATE_NO_WINDOW;
+ 
+-	if (CreateProcessW(NULL, script_w, NULL, NULL, FALSE, cpflags,
+-			   script_env, NULL, &si, &pi)) {
++	if (create_script_process(script_w, script_env, cpflags, &pi, &spawn_error)) {
+ 		ret = WaitForSingleObject(pi.hProcess,10000);
+ 		if (!GetExitCodeProcess(pi.hProcess, &exit_status)) {
+ 			vpn_progress(vpninfo, PRG_ERR,
+@@ -643,17 +728,20 @@ int script_config_tun(struct openconnect_info *vpninfo, const char *reason)
+ 		} else if (ret != -EIO)
+ 			ret = 0;
+ 	} else {
++		spawn_failed = 1;
+ 		ret = -EIO;
+ 	}
+ 
+ 	free(script_env);
+ 
+ 	if (ret < 0) {
+-		char *errstr = openconnect__win32_strerror(GetLastError());
+-		vpn_progress(vpninfo, PRG_ERR,
+-			     _("Failed to spawn script '%s' for %s: %s\n"),
+-			     vpninfo->vpnc_script, reason, errstr);
+-		free(errstr);
++		if (spawn_failed) {
++			char *errstr = openconnect__win32_strerror(spawn_error);
++			vpn_progress(vpninfo, PRG_ERR,
++				     _("Failed to spawn script '%s' for %s: %s\n"),
++				     vpninfo->vpnc_script, reason, errstr);
++			free(errstr);
++		}
+ 		goto cleanup;
+ 	}
+ 
+diff --git a/Makefile.am b/Makefile.am
+--- a/Makefile.am
++++ b/Makefile.am
+@@ -453,6 +453,3 @@
+-# Latest vpnc-script-win.js, annotated with a header documenting the
+-# exact source revision.
+-vpnc-script-win.js:
+-	curl 'https://gitlab.com/api/v4/projects/openconnect%2Fvpnc-scripts/repository/commits?path=vpnc-script-win.js&branch=master' | \
+-	    jq -r '.[0] | "// This script matches the version found at " + (.web_url | sub("/commit/"; "/blob/")) + "/vpnc-script-win.js\n// Updated on " + .authored_date[:10] + " by " + .author_name + " <" + .author_email + "> (\"" + .title + "\")\n//"' > $@
+-	curl https://gitlab.com/openconnect/vpnc-scripts/raw/master/vpnc-script-win.js >> $@
++# The Windows network script is vendored by the Rust build at a pinned revision.
++vpnc-script-win.js:
++	@test -f "$@" || { echo "Pinned vpnc-script-win.js is missing" >&2; exit 1; }

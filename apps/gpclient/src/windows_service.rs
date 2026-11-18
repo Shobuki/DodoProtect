@@ -1,0 +1,223 @@
+use anyhow::{Context, bail};
+use common::constants::GP_SERVICE_WINDOWS_CREDENTIAL_PIPE;
+use futures_util::{SinkExt, StreamExt};
+use gpapi::service::{
+  event::WsEvent,
+  request::{DisconnectRequest, WsRequest},
+  transport::{
+    ClientMessage, ClientPrelude, MAX_CREDENTIAL_FRAME, MAX_WS_MESSAGE, NoiseInitiator, NoiseTransport, ServerMessage,
+    ServerPrelude, ServiceResult, SessionCredential,
+  },
+  vpn_state::VpnState,
+};
+use tokio::{
+  io::AsyncReadExt,
+  net::{TcpStream, windows::named_pipe::NamedPipeClient},
+};
+use tokio_tungstenite::{
+  MaybeTlsStream, WebSocketStream, connect_async_with_config,
+  tungstenite::{Message, protocol::WebSocketConfig},
+};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+pub(crate) async fn connect(
+  request: gpapi::service::request::ConnectRequest,
+  cancellation: CancellationToken,
+) -> anyhow::Result<()> {
+  let (_pipe, credential) = read_credential().await?;
+  anyhow::ensure!(
+    credential.product_version() == env!("CARGO_PKG_VERSION"),
+    "The Windows gpservice version does not match gpclient"
+  );
+
+  let endpoint = gpapi::utils::endpoint::ws_endpoint().await?;
+  let config = WebSocketConfig::default()
+    .max_message_size(Some(MAX_WS_MESSAGE))
+    .max_frame_size(Some(MAX_WS_MESSAGE));
+  let (mut socket, _) = connect_async_with_config(endpoint, Some(config), false)
+    .await
+    .context("Could not connect to the Windows gpservice WebSocket")?;
+  let prelude = ClientPrelude {
+    product_version: credential.product_version().to_owned(),
+    hip_protocol_version: gpapi::service::transport::HIP_PROTOCOL_VERSION,
+    service_instance_id: credential.service_instance_id(),
+    session_id: credential.session_id(),
+  };
+  socket
+    .send(Message::Binary(prelude.encode()?.into()))
+    .await
+    .context("Could not begin the Windows gpservice handshake")?;
+  match ServerPrelude::decode(&receive_binary(&mut socket).await?)? {
+    ServerPrelude::Ready => {}
+    ServerPrelude::Rejected(reason) => bail!("Windows gpservice rejected the client: {reason:?}"),
+  }
+
+  let mut initiator = NoiseInitiator::new(
+    credential.product_version(),
+    credential.service_instance_id(),
+    credential.session_id(),
+    credential.secret(),
+  )?;
+  socket.send(Message::Binary(initiator.write_first()?.into())).await?;
+  let mut noise = initiator.read_response(&receive_binary(&mut socket).await?)?;
+  send_client_message(
+    &mut socket,
+    &mut noise,
+    &ClientMessage::Attach {
+      last_event_revision: None,
+    },
+  )
+  .await?;
+  if !matches!(
+    receive_server_message(&mut socket, &mut noise).await?,
+    ServerMessage::Attached { .. }
+  ) {
+    bail!("Windows gpservice did not attach the session");
+  }
+
+  let connect_id = Uuid::new_v4();
+  send_client_message(
+    &mut socket,
+    &mut noise,
+    &ClientMessage::Request {
+      id: connect_id,
+      request: WsRequest::Connect(Box::new(request)),
+    },
+  )
+  .await?;
+  println!("VPN request sent to Windows gpservice");
+
+  let cancellation_token = cancellation;
+  let mut cancellation = Box::pin(cancellation_token.cancelled());
+  let mut disconnect_id = None;
+  let mut disconnect_acknowledged = false;
+  let mut disconnected = false;
+  loop {
+    tokio::select! {
+      _ = &mut cancellation, if disconnect_id.is_none() => {
+        let id = Uuid::new_v4();
+        send_client_message(
+          &mut socket,
+          &mut noise,
+          &ClientMessage::Request {
+            id,
+            request: WsRequest::Disconnect(DisconnectRequest),
+          },
+        ).await?;
+        disconnect_id = Some(id);
+      }
+      frame = socket.next() => {
+        let Some(frame) = frame else {
+          if disconnected {
+            return Ok(());
+          }
+          bail!("Windows gpservice closed the connection unexpectedly");
+        };
+        match frame.context("Windows gpservice WebSocket failed")? {
+          Message::Binary(data) => {
+            let message: ServerMessage = noise.decrypt(&data)?;
+            match message {
+              ServerMessage::Reply { id, result } if id == connect_id => match result {
+                ServiceResult::Accepted => println!("Windows gpservice accepted the VPN connection"),
+                ServiceResult::Rejected(reason) => bail!("Windows gpservice rejected the VPN connection: {}", reason.message()),
+                other => bail!("Windows gpservice returned an unexpected connection result: {other:?}"),
+              },
+              ServerMessage::Reply { id, result } if Some(id) == disconnect_id => match result {
+                ServiceResult::Accepted => disconnect_acknowledged = true,
+                ServiceResult::Rejected(reason) => bail!("Windows gpservice rejected disconnect: {}", reason.message()),
+                other => bail!("Windows gpservice returned an unexpected disconnect result: {other:?}"),
+              },
+              ServerMessage::Event { event: WsEvent::VpnState(state), .. } => {
+                match state {
+                  VpnState::Connecting(_) => println!("VPN is connecting"),
+                  VpnState::Connected(info) => {
+                    println!("VPN session info: connected to {} via {}", info.info().portal(), info.info().gateway());
+                  }
+                  VpnState::Disconnecting => println!("VPN is disconnecting"),
+                  VpnState::Disconnected => {
+                    disconnected = true;
+                    if disconnect_id.is_none() {
+                      println!("VPN disconnected");
+                      return Ok(());
+                    }
+                  }
+                  VpnState::Failed(reason) => bail!("VPN connection failed: {reason}"),
+                  VpnState::ReconnectRequired(_) => bail!("The VPN session expired and must be reconnected"),
+                }
+              }
+              ServerMessage::Event { .. } | ServerMessage::Snapshot { .. } | ServerMessage::TunnelStatistics { .. } => {}
+              ServerMessage::Attached { .. } => bail!("Windows gpservice sent a duplicate session attachment"),
+              ServerMessage::Reply { .. } => {}
+            }
+          }
+          Message::Ping(data) => socket.send(Message::Pong(data)).await?,
+          Message::Close(_) => {
+            if disconnected {
+              return Ok(());
+            }
+            bail!("Windows gpservice closed the connection unexpectedly");
+          }
+          _ => bail!("Windows gpservice sent an unexpected WebSocket frame"),
+        }
+      }
+    }
+    if disconnect_id.is_some() && disconnected && disconnect_acknowledged {
+      return Ok(());
+    }
+  }
+}
+
+async fn read_credential() -> anyhow::Result<(NamedPipeClient, SessionCredential)> {
+  let mut pipe = tokio::net::windows::named_pipe::ClientOptions::new()
+    .open(GP_SERVICE_WINDOWS_CREDENTIAL_PIPE)
+    .context("Could not open the Windows gpservice credential pipe; start gpservice --windows-brokered first")?;
+  let mut header = [0_u8; 2];
+  pipe
+    .read_exact(&mut header)
+    .await
+    .context("Could not read the Windows gpservice credential header")?;
+  let payload_len = u16::from_be_bytes(header) as usize;
+  anyhow::ensure!(
+    payload_len > 0 && payload_len + header.len() <= MAX_CREDENTIAL_FRAME,
+    "Windows gpservice returned an invalid credential length"
+  );
+  let mut frame = Zeroizing::new(Vec::with_capacity(payload_len + header.len()));
+  frame.extend_from_slice(&header);
+  frame.resize(payload_len + header.len(), 0);
+  pipe
+    .read_exact(&mut frame[header.len()..])
+    .await
+    .context("Could not read the Windows gpservice credential")?;
+  let credential =
+    SessionCredential::decode_frame(&frame).context("Windows gpservice returned an invalid credential")?;
+  Ok((pipe, credential))
+}
+
+async fn send_client_message(
+  socket: &mut Socket,
+  noise: &mut NoiseTransport,
+  message: &ClientMessage,
+) -> anyhow::Result<()> {
+  socket.send(Message::Binary(noise.encrypt(message)?.into())).await?;
+  Ok(())
+}
+
+async fn receive_server_message(socket: &mut Socket, noise: &mut NoiseTransport) -> anyhow::Result<ServerMessage> {
+  Ok(noise.decrypt(&receive_binary(socket).await?)?)
+}
+
+async fn receive_binary(socket: &mut Socket) -> anyhow::Result<Vec<u8>> {
+  loop {
+    match socket.next().await {
+      Some(Ok(Message::Binary(data))) => return Ok(data.to_vec()),
+      Some(Ok(Message::Ping(data))) => socket.send(Message::Pong(data)).await?,
+      Some(Ok(_)) => bail!("Windows gpservice sent an unexpected handshake frame"),
+      Some(Err(error)) => return Err(error.into()),
+      None => bail!("Windows gpservice closed during the handshake"),
+    }
+  }
+}
