@@ -10,6 +10,9 @@
 .build
 SNAPSHOT
 SOURCE_COMMIT
+.agents/
+.github/
+.impeccable/
 
 # Tauri generated files
 gen

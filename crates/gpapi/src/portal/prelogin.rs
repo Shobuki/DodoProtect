@@ -1,6 +1,8 @@
+use std::time::Duration;
+
 use anyhow::{anyhow, bail};
 use log::{debug, info, warn};
-use reqwest::{Client, StatusCode};
+use reqwest::StatusCode;
 use serde::Serialize;
 use specta::Type;
 use xmltree::Element;
@@ -139,18 +141,42 @@ pub async fn prelogin(portal: &str, gp_params: &GpParams, options: PreloginOptio
     prelogin_type, user_agent, default_browser
   );
 
-  let client = Client::try_from(gp_params)?;
   let server_url = url::Url::parse(&portal)?;
 
-  let mut request = client.post(&prelogin_url);
-  if !request_params.query.is_empty() {
-    request = request.query(&request_params.query);
-  }
-  if !request_params.body.is_empty() {
-    request = request.form(&request_params.body);
-  }
+  const MAX_PRELOGIN_CONNECT_ATTEMPTS: u8 = 2;
+  let mut attempt = 0;
+  let res = loop {
+    attempt += 1;
 
-  let res = request.send().await.map_err(|e| {
+    // Each retry gets a new HTTP client and connection pool so a failed or
+    // half-open portal socket cannot be reused by the next attempt.
+    let client = gp_params
+      .client_builder()?
+      .connect_timeout(Duration::from_secs(10))
+      .build()?;
+    let mut request = client.post(&prelogin_url);
+    if !request_params.query.is_empty() {
+      request = request.query(&request_params.query);
+    }
+    if !request_params.body.is_empty() {
+      request = request.form(&request_params.body);
+    }
+
+    match request.send().await {
+      Ok(response) => break Ok(response),
+      Err(error)
+        if (error.is_connect() || error.is_timeout()) && attempt < MAX_PRELOGIN_CONNECT_ATTEMPTS =>
+      {
+        warn!(
+          "{} prelogin TCP connection failed on attempt {attempt}/{MAX_PRELOGIN_CONNECT_ATTEMPTS}; retrying once with a fresh connection",
+          prelogin_type
+        );
+        tokio::time::sleep(Duration::from_millis(750)).await;
+      }
+      Err(error) => break Err(error),
+    }
+  }
+  .map_err(|e| {
     warn!("Network error: {:?}", e);
     match crate::error::ServerTlsError::from_request(&server_url, &e, gp_params.has_client_identity()) {
       Some(error) => error,

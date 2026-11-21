@@ -3,128 +3,322 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#9FDBEB" />
     <title>DodoProtect</title>
     <style>
-      :root { color-scheme: light dark; font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
+      @font-face {
+        font-family: "Public Sans";
+        src: url("./assets/fonts/public-sans-latin.woff2") format("woff2");
+        font-style: normal;
+        font-weight: 400 700;
+        font-display: swap;
+      }
+      :root {
+        color-scheme: light;
+        font-family: "Public Sans", "Segoe UI", sans-serif;
+        font-size: 14px;
+        line-height: 1.45;
+        font-synthesis: none;
+        --cyan: #2EAAC5;
+        --sky: #9FDBEB;
+        --ink: #123A45;
+        --muted: #45646D;
+        --soft: #F1FAFC;
+        --surface: #FFFFFF;
+        --line: #AFCFD7;
+        --line-strong: #6D959E;
+        --route-ink: #126477;
+        --success: #147D64;
+        --warning: #8A4B00;
+        --error: #B42318;
+        --focus: #126477;
+      }
       * { box-sizing: border-box; }
-      body { margin: 0; background: #f3f5f8; color: #172033; }
-      main { width: min(100%, 680px); margin: 0 auto; padding: 30px 26px 26px; }
-      header { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
-      .mark { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 14px; background: #155eef; color: white; font-size: 22px; font-weight: 700; }
-      h1 { margin: 0; font-size: 22px; letter-spacing: -.3px; }
-      .subtitle { margin: 3px 0 0; color: #5e6b82; font-size: 13px; }
-      section { background: #fff; border: 1px solid #dfe4ed; border-radius: 14px; padding: 20px; box-shadow: 0 5px 20px #26334d0a; margin: 14px 0; }
-      h2 { margin: 0 0 16px; font-size: 15px; }
-      label { display: block; margin: 13px 0 6px; color: #39455b; font-size: 13px; font-weight: 600; }
-      input, select { width: 100%; min-height: 40px; border: 1px solid #c9d1df; border-radius: 8px; padding: 9px 11px; font: inherit; outline: none; background: #fff; color: #172033; }
-      input:focus, select:focus { border-color: #155eef; box-shadow: 0 0 0 3px #155eef20; }
-      label.checkbox { display: flex; align-items: flex-start; gap: 9px; margin: 13px 0 0; }
-      label.checkbox input { flex: 0 0 17px; width: 17px; min-height: 17px; margin: 2px 0 0; padding: 0; }
-      button { min-height: 39px; border: 0; border-radius: 8px; padding: 9px 14px; font: inherit; font-weight: 650; cursor: pointer; }
-      button:disabled { cursor: default; opacity: .48; }
-      .primary { color: #fff; background: #155eef; }
-      .secondary { color: #243149; background: #e9edf4; }
-      .danger { color: #a32626; background: #fbe7e7; }
-      .actions { display: flex; gap: 9px; margin-top: 18px; }
-      .status { display: flex; align-items: center; gap: 9px; margin: 0; font-weight: 650; }
-      .dot { width: 9px; height: 9px; border-radius: 50%; background: #8994a7; }
-      .dot[data-state="connected"] { background: #159447; }
-      .dot[data-state="connected-with-warning"] { background: #d99000; }
-      .dot[data-state="connecting"], .dot[data-state="waiting-for-saml"], .dot[data-state="authenticating"] { background: #d99000; }
-      .dot[data-state="failed"] { background: #d03636; }
-      .help { margin: 10px 0 0; color: #66738a; font-size: 12px; }
-      .warning { border-left: 3px solid #e1a431; padding-left: 11px; }
-      .callback { display: none; }
-      .callback.show { display: block; }
-      .log { height: 150px; overflow: auto; padding: 10px; border-radius: 8px; background: #111827; color: #d8e0ef; font: 12px/1.45 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-      .error { min-height: 18px; margin: 8px 0 0; color: #b42318; font-size: 13px; }
-      @media (prefers-color-scheme: dark) {
-        body { background: #141923; color: #e8edf7; }
-        section { background: #1d2533; border-color: #313c50; box-shadow: none; }
-        .subtitle, .help { color: #a9b5c9; }
-        label { color: #d2daea; }
-        input, select { background: #111722; border-color: #414d62; color: #eff4ff; }
-        .secondary { color: #e8edf7; background: #313c50; }
-        .warning { color: #f6d894; }
+      html { min-width: 320px; background: var(--soft); }
+      body { min-width: 320px; min-height: 100vh; margin: 0; background: var(--soft); color: var(--ink); }
+      ::selection { background: var(--sky); color: var(--ink); }
+      :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+      button, input, select, summary { font: inherit; }
+      button { cursor: pointer; }
+      button:disabled { cursor: default; }
+      .app-header {
+        min-height: 72px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 14px 22px;
+        background: var(--sky);
+        border-top: 5px solid var(--cyan);
+        border-bottom: 1px solid #7DBDCC;
+      }
+      .brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
+      .brand-mark { width: 38px; height: 38px; flex: 0 0 38px; display: grid; place-items: center; border-radius: 9px; background: var(--ink); }
+      .brand-mark svg { width: 25px; height: 25px; }
+      h1 { margin: 0; font-size: 19px; line-height: 1.15; letter-spacing: -0.035em; font-weight: 700; }
+      .subtitle { margin: 3px 0 0; color: #244E59; font-size: 12px; line-height: 1.25; }
+      .status {
+        max-width: 56%; min-height: 32px; display: flex; align-items: center; gap: 8px;
+        margin: 0; padding: 6px 10px; border: 1px solid #81BCCA; border-radius: 999px;
+        background: #EFF9FC; color: var(--ink); font-size: 12px; font-weight: 650; line-height: 1.3;
+      }
+      .dot { width: 9px; height: 9px; flex: 0 0 9px; border: 2px solid #526D73; border-radius: 50%; background: transparent; }
+      .dot[data-state="connected"] { border-color: var(--success); background: var(--success); }
+      .dot[data-state="connected-with-warning"] { border-color: var(--warning); background: #F2B544; }
+      .dot[data-state="connecting"], .dot[data-state="reconnecting"], .dot[data-state="waiting-for-saml"], .dot[data-state="authenticating"], .dot[data-state="waiting-for-gateway-selection"] { border-color: var(--warning); background: #F2B544; }
+      .dot[data-state="failed"] { border-color: var(--error); background: var(--error); }
+      main { width: min(100%, 760px); margin: 0 auto; padding: 10px 18px 20px; }
+      .connection-heading { margin: 0 0 8px; }
+      h2 { margin: 0; font-size: 19px; line-height: 1.25; letter-spacing: -0.025em; font-weight: 700; }
+      h3 { margin: 0; font-size: 14px; line-height: 1.35; font-weight: 700; }
+      .intro { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
+      .connection-panel { padding: 13px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); box-shadow: 0 5px 16px rgba(18, 58, 69, 0.08); }
+      .saved-profile { margin: 0 0 8px; padding: 9px; border: 1px solid #9CCBD7; border-radius: 8px; background: var(--soft); }
+      .saved-profile-fields { display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 0 12px; }
+      .saved-profile .field { margin-bottom: 5px; }
+      .saved-profile .actions { margin-top: 5px; }
+      input:disabled { border-color: #B8D0D5; background: #EAF4F6; color: #45646D; opacity: 1; }
+      .identity-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+      .field { min-width: 0; margin: 0 0 6px; }
+      .field.wide { grid-column: 1 / -1; }
+      label { display: block; margin: 0 0 5px; color: #294F59; font-size: 12px; font-weight: 650; }
+      input, select {
+        width: 100%; min-width: 0; min-height: 33px; padding: 6px 9px;
+        border: 1px solid var(--line-strong); border-radius: 6px; background: #FFFFFF;
+        color: var(--ink); font-size: 13px; line-height: 1.3;
+      }
+      input::placeholder { color: #526E75; opacity: 1; }
+      input:focus, select:focus { border-color: var(--focus); outline: 3px solid rgba(18, 100, 119, 0.22); outline-offset: 1px; }
+      input[type="checkbox"] { width: 17px; height: 17px; min-height: 17px; flex: 0 0 17px; margin: 1px 0 0; padding: 0; accent-color: var(--route-ink); }
+      .routing-block { margin: 2px 0 0; padding: 9px; border: 1px solid #9CCBD7; border-radius: 8px; background: var(--soft); }
+      .routing-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 5px; }
+      .routing-heading span { color: #365E68; font-size: 12px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; }
+      .route-fields .field { margin-bottom: 7px; }
+      .route-visual { margin-top: 3px; padding: 9px 10px 8px; border: 1px solid #ADD7E0; border-radius: 7px; background: #FFFFFF; }
+      .route-stops { display: grid; grid-template-columns: minmax(0, 1fr) 48px minmax(0, 1.3fr); align-items: center; gap: 9px; }
+      .route-node { min-width: 0; display: flex; align-items: center; gap: 8px; }
+      .route-node-mark { width: 11px; height: 11px; flex: 0 0 11px; border: 2px solid var(--route-ink); border-radius: 50%; background: var(--sky); }
+      .route-node.destination .route-node-mark { width: 13px; height: 13px; flex-basis: 13px; border-radius: 3px; background: var(--cyan); }
+      .route-node small { display: block; margin-bottom: 2px; color: #45646D; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; line-height: 1.2; }
+      .route-node strong { display: block; overflow: hidden; color: var(--ink); font-size: 12px; font-weight: 700; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
+      .route-line { position: relative; height: 2px; background: #83C6D4; }
+      .route-line::after { content: ""; position: absolute; right: -1px; top: -3px; width: 7px; height: 7px; border-top: 2px solid var(--route-ink); border-right: 2px solid var(--route-ink); transform: rotate(45deg); }
+      .route-line span { position: absolute; top: -3px; left: 0; width: 8px; height: 8px; border-radius: 50%; background: var(--route-ink); opacity: 0; }
+      .route-visual[data-connection-state="connecting"] .route-line span { opacity: 1; animation: route-travel 1.2s cubic-bezier(0.16, 1, 0.3, 1) infinite alternate; }
+      .route-visual[data-mode="intermediate-host"] { border-color: #63B3C4; }
+      .route-visual[data-mode="intermediate-host"] .route-line { background: var(--cyan); }
+      .route-scope-summary { margin: 6px 0 0; padding-top: 5px; border-top: 1px solid #D0E6EA; color: #294F59; font-size: 12px; line-height: 1.35; }
+      .help { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+      #intermediate-route-fields { margin-top: 2px; }
+      #intermediate-host { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-variant-numeric: tabular-nums; }
+      .optional-setting { margin: 11px 0 0; padding: 0 9px; border-top: 1px solid #D5E7EB; border-bottom: 1px solid #D5E7EB; }
+      details > summary { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 42px; cursor: pointer; color: var(--ink); font-weight: 650; list-style: none; }
+      details > summary::-webkit-details-marker { display: none; }
+      details > summary::after { content: ""; width: 8px; height: 8px; flex: 0 0 8px; border-right: 2px solid var(--route-ink); border-bottom: 2px solid var(--route-ink); transform: rotate(45deg) translateY(-2px); transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1); }
+      details[open] > summary::after { transform: rotate(225deg) translate(-2px, -1px); }
+      .summary-meta { color: #365E68; font-size: 12px; font-weight: 500; }
+      .check-row { display: flex; align-items: flex-start; gap: 9px; margin: 2px 0 12px; color: var(--ink); font-size: 12px; font-weight: 600; }
+      .check-row span { display: block; }
+      .error { min-height: 0; margin: 7px 0 0; color: var(--error); font-size: 12px; line-height: 1.4; }
+      .actions { display: flex; align-items: center; gap: 9px; margin-top: 11px; }
+      .actions button { min-height: 37px; padding: 7px 13px; border: 1px solid transparent; border-radius: 6px; font-size: 12px; font-weight: 700; transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease; }
+      .primary { background: var(--ink); color: #FFFFFF; }
+      .primary:hover:not(:disabled) { background: #1D5867; }
+      .primary:disabled { background: #5A7379; color: #FFFFFF; opacity: 0.68; }
+      .secondary { border-color: #789AA3 !important; background: #FFFFFF; color: var(--ink); }
+      .secondary:hover:not(:disabled) { background: #E7F5F8; border-color: var(--route-ink) !important; }
+      .danger { background: #FCECEA; border-color: #E5A7A0 !important; color: #8C1D16; }
+      .danger:hover:not(:disabled) { background: #F8DEDB; }
+      .danger:disabled { background: #F5ECEB; color: #6C5552; opacity: 0.66; }
+      .callback, #gateway-choice-section { display: none; margin: 14px 0 0; padding: 15px 17px; border: 1px solid #8EC8D5; border-radius: 9px; background: #E8F6F9; }
+      .callback.show, #gateway-choice-section:not([hidden]) { display: block; }
+      .callback h2, #gateway-choice-section h2 { font-size: 15px; }
+      .callback .help, #gateway-choice-section .help { margin: 6px 0 10px; }
+      .callback .actions, #gateway-choice-section .actions { margin-top: 10px; }
+      .tools { margin-top: 22px; }
+      .tools-heading { margin: 0 0 9px; }
+      .tools-heading p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+      .tool-row { padding: 0 9px; border-top: 1px solid var(--line); }
+      .tool-row:last-of-type { border-bottom: 1px solid var(--line); }
+      .tool-row > summary { min-height: 50px; }
+      .tool-summary { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+      .tool-summary strong { font-size: 13px; }
+      .tool-summary span { color: var(--muted); font-size: 12px; font-weight: 500; }
+      .tool-content { padding: 0 0 15px; }
+      .tool-content p { margin: 2px 0 0; color: #365E68; font-size: 12px; line-height: 1.45; }
+      .tool-content .actions { margin-top: 11px; flex-wrap: wrap; }
+      .tool-content .status { max-width: none; min-height: 0; width: fit-content; margin: 8px 0 0; padding: 4px 8px; border-radius: 5px; font-size: 12px; }
+      .diagnostics { margin-top: 20px; }
+      .diagnostics > details { padding: 0 9px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+      .diagnostics > details > summary { min-height: 46px; }
+      .diagnostic-content { padding: 0 0 14px; }
+      .diagnostic-content .help { margin: 7px 0 0; }
+      .diagnostic-content .actions { margin-top: 10px; }
+      .diagnostic-content h3 { margin: 16px 0 8px; }
+      .log { height: 140px; overflow: auto; padding: 10px; border: 1px solid #35545C; border-radius: 6px; background: #102A30; color: #D9EEF2; font: 11px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; font-variant-numeric: tabular-nums; white-space: pre-wrap; overflow-wrap: anywhere; }
+      code { padding: 1px 3px; border-radius: 3px; background: #E5F3F6; color: #244F5A; font: 0.94em ui-monospace, "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; }
+      ::-webkit-scrollbar { width: 10px; height: 10px; }
+      ::-webkit-scrollbar-track { background: #E4F3F6; }
+      ::-webkit-scrollbar-thumb { border: 2px solid #E4F3F6; border-radius: 9px; background: #81B9C5; }
+      ::-webkit-scrollbar-thumb:hover { background: #4E94A3; }
+      @keyframes route-travel { to { transform: translateX(39px); } }
+      @media (min-width: 760px) {
+        .app-header { padding-right: max(22px, calc((100vw - 716px) / 2)); padding-left: max(22px, calc((100vw - 716px) / 2)); }
+      }
+      @media (max-width: 620px) {
+        .app-header { padding: 13px 16px; gap: 8px; }
+        .status { max-width: 58%; padding: 5px 8px; font-size: 12px; }
+        main { padding: 13px 16px 22px; }
+        .connection-panel { padding: 13px; }
+      }
+      @media (min-width: 480px) {
+        .route-fields { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 12px; }
+      }
+      @media (max-width: 420px) {
+        .identity-fields { grid-template-columns: 1fr; gap: 0; }
+        .saved-profile-fields { grid-template-columns: 1fr; gap: 0; }
+        .field.wide { grid-column: auto; }
+      }
+      @media (max-width: 400px) {
+        .app-header { align-items: flex-start; flex-direction: column; }
+        .status { max-width: 100%; }
+        .route-stops { grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1.2fr); gap: 6px; }
+        .route-node { gap: 6px; }
+        .route-node strong { font-size: 12px; }
+        .actions { align-items: stretch; }
+        .actions button { flex: 1; padding-right: 9px; padding-left: 9px; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
       }
     </style>
   </head>
   <body>
-    <main>
-      <header>
-        <div class="mark" aria-hidden="true">GP</div>
+    <header class="app-header">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" fill="none">
+            <path d="M5 19h7.2l4-10H23" stroke="#9FDBEB" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="5" cy="19" r="2.5" fill="#FFFFFF" />
+            <rect x="20.5" y="6.5" width="5" height="5" rx="1.2" fill="#2EAAC5" stroke="#FFFFFF" stroke-width="1.1" />
+          </svg>
+        </div>
         <div>
           <h1>DodoProtect</h1>
-          <p class="subtitle">Windows connection preview</p>
+          <p class="subtitle">GlobalProtect connection for Windows</p>
         </div>
-      </header>
+      </div>
+      <p class="status" role="status" aria-live="polite"><span class="dot" id="status-dot" data-state="disconnected" aria-hidden="true"></span><span id="status-text">Disconnected</span></p>
+    </header>
 
-      <section>
-        <h2>VPN connection</h2>
+    <main>
+      <section class="connection-heading" aria-labelledby="vpn-heading">
+        <h2 id="vpn-heading">VPN connection</h2>
+        <p class="intro">Sign in to your portal, choose a gateway, and review VPN routing.</p>
+      </section>
+
+      <section class="connection-panel" aria-label="Connection settings">
         <form id="connect-form">
-          <label for="portal">Portal address</label>
-          <input id="portal" name="portal" autocomplete="url" placeholder="vpn.example.com" required />
-          <label for="username">Username</label>
-          <input id="username" name="username" autocomplete="username" required />
-          <label for="password">Password <span style="font-weight:400">(if your portal asks for one)</span></label>
-          <input id="password" name="password" type="password" autocomplete="current-password" />
-          <label for="route-mode">VPN network mode</label>
-          <select id="route-mode" name="route-mode">
-            <option value="portal">Use portal routes and DNS (existing mode)</option>
-            <option value="intermediate-host">Route only to an intermediate server</option>
-          </select>
-          <label for="gateway-mode">Gateway selection</label>
-          <select id="gateway-mode" name="gateway-mode">
-            <option value="manual">Choose a gateway after sign-in</option>
-            <option value="auto">Automatic (portal priority)</option>
-          </select>
-          <p class="help">Manual mode shows the gateways supplied by your portal after sign-in.</p>
-          <div id="intermediate-route-fields" hidden>
-            <label for="intermediate-host">Intermediate server IPv4 address</label>
-            <input id="intermediate-host" name="intermediate-host" inputmode="decimal" placeholder="10.37.34.180 (example)" />
-            <p class="help">Only this host gets a route through the VPN. Windows DNS and other portal routes stay unchanged. Termius can continue handling the port forwards.</p>
+          <div class="saved-profile" aria-label="Saved connections">
+            <div class="saved-profile-fields">
+              <div class="field">
+                <label for="saved-profile-select">Saved connection</label>
+                <select id="saved-profile-select">
+                  <option value="">New connection</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="profile-name">Profile name</label>
+                <input id="profile-name" maxlength="80" placeholder="e.g. Office account" />
+              </div>
+            </div>
+            <div class="actions">
+              <button class="secondary" id="save-profile" type="button">Save connection</button>
+              <button class="secondary" id="delete-profile" type="button" disabled>Delete saved</button>
+            </div>
+            <p class="help" id="profile-status" role="status" aria-live="polite">Passwords are protected by Windows Credential Manager for this Windows account.</p>
           </div>
-          <label class="checkbox" for="hip-report"><input id="hip-report" type="checkbox" /><span>Send a generated HIP device report when connecting</span></label>
-          <p class="help">The report can include your username and domain, device name and ID, Windows version, network adapters and addresses, plus Defender and firewall status when available. It is sent to your VPN portal if requested. Some organizations require it; leave it unchecked unless your administrator asks for it.</p>
+          <div class="identity-fields">
+            <div class="field wide">
+              <label for="portal">Portal address</label>
+              <input id="portal" name="portal" autocomplete="url" placeholder="vpn.example.com" required />
+            </div>
+            <div class="field">
+              <label for="username">Username</label>
+              <input id="username" name="username" autocomplete="username" required />
+            </div>
+            <div class="field">
+              <label for="password">Password <span class="summary-meta">(if your portal asks for one)</span></label>
+              <input id="password" name="password" type="password" autocomplete="current-password" />
+            </div>
+          </div>
+
+          <section class="routing-block" aria-labelledby="routing-heading">
+            <div class="routing-heading"><h3 id="routing-heading">Route settings</h3><span>Review before connecting</span></div>
+            <div class="route-fields">
+              <div class="field">
+                <label for="route-mode">VPN network mode</label>
+                <select id="route-mode" name="route-mode">
+                  <option value="portal">Portal routes + DNS</option>
+                  <option value="intermediate-host">Route only one host</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="gateway-mode">Gateway selection</label>
+                <select id="gateway-mode" name="gateway-mode">
+                  <option value="manual">Choose after sign-in</option>
+                  <option value="auto">Automatic (portal order)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="route-visual" id="route-strip" data-mode="portal" data-connection-state="disconnected" aria-label="VPN route scope">
+              <div class="route-stops">
+                <div class="route-node">
+                  <span class="route-node-mark" aria-hidden="true"></span>
+                  <span><small>FROM</small><strong>Windows PC</strong></span>
+                </div>
+                <span class="route-line" aria-hidden="true"><span></span></span>
+                <div class="route-node destination">
+                  <span class="route-node-mark" aria-hidden="true"></span>
+                  <span><small id="route-destination-label">PORTAL PROVIDED</small><strong id="route-destination">Routes + DNS</strong></span>
+                </div>
+              </div>
+              <p class="route-scope-summary" id="route-scope-summary">Windows uses the portal’s routes and DNS. SOCKS5 is for apps you configure.</p>
+            </div>
+
+            <div id="intermediate-route-fields" hidden>
+              <div class="field" style="margin: 11px 0 0;">
+                <label for="intermediate-host">Intermediate server IPv4 address</label>
+                <input id="intermediate-host" name="intermediate-host" inputmode="decimal" placeholder="10.0.0.1" />
+                <p class="help">Enter the IPv4 address to route through the VPN. Termius can keep handling port forwards.</p>
+              </div>
+            </div>
+          </section>
+
+          <details class="optional-setting">
+            <summary><span>Device posture report</span><span class="summary-meta">Optional</span></summary>
+            <div class="check-row">
+              <input id="hip-report" type="checkbox" />
+              <div>
+                <label for="hip-report">Send a generated HIP device report when connecting</label>
+                <p class="help">The report can include your username and domain, device name and ID, Windows version, network adapters and addresses, plus Defender and firewall status when available. It is sent to your VPN portal if requested. Some organizations require it; leave it unchecked unless your administrator asks for it.</p>
+              </div>
+            </div>
+          </details>
+
+          <p class="error" id="form-error" role="alert"></p>
           <div class="actions">
             <button class="primary" id="connect" type="submit">Connect</button>
             <button class="danger" id="disconnect" type="button" disabled>Disconnect</button>
           </div>
-          <p class="error" id="form-error" role="alert"></p>
+          <p class="help">After an unexpected drop, DodoProtect tries once unless Windows reports a blocked socket. Browser sign-in may be needed again. Connection details stay in app memory while connected and are cleared when you disconnect or close the app.</p>
         </form>
       </section>
 
-      <section>
-        <p class="status"><span class="dot" id="status-dot" data-state="disconnected"></span><span id="status-text">Disconnected</span></p>
-        <p class="help warning" id="network-mode-notice">The VPN applies the routes and DNS settings from your portal to Windows. The optional SOCKS5 listener is for apps you configure, but it does not isolate Windows routing from other apps.</p>
-      </section>
-
-      <section>
-        <h2>Windows Firewall access</h2>
-        <p class="help">Add a persistent Windows Defender Firewall rule for <code>gpclient.exe</code> outbound TCP 443. The rule stays until removed. Explicit block rules, antivirus, or organization policies may still deny traffic.</p>
-        <div class="actions">
-          <button class="primary" id="allow-firewall" type="button">Add access rule</button>
-          <button class="secondary" id="remove-firewall" type="button">Remove app rule</button>
-        </div>
-        <p class="status" id="firewall-status" aria-live="polite"></p>
-        <p class="error" id="firewall-error" role="alert"></p>
-      </section>
-
-      <section>
-        <h2>Optional local SOCKS5 proxy</h2>
-        <p class="help">When connected, start a loopback-only proxy at <code>127.0.0.1:1080</code>. It accepts TCP destinations only when Windows currently routes them through this VPN session's Wintun adapter; other destinations fail closed.</p>
-        <p class="help">Configure a browser or database client to use SOCKS5 at this address. The VPN still applies its portal routes and DNS settings to Windows, and the proxy resolves hostnames with Windows DNS.</p>
-        <div class="actions">
-          <button class="primary" id="start-proxy" type="button" disabled>Start SOCKS5 proxy</button>
-          <button class="secondary" id="stop-proxy" type="button" disabled>Stop proxy</button>
-        </div>
-        <p class="status" id="proxy-status" aria-live="polite">Proxy stopped</p>
-        <p class="error" id="proxy-error" role="alert"></p>
-      </section>
-
-      <section class="callback" id="callback-section">
-        <h2>Complete browser sign-in</h2>
-        <p class="help" id="callback-help">The VPN is not connected yet. Complete sign-in in your browser. If automatic handoff is unavailable, paste the complete <code>globalprotectcallback://…</code> URL here; the <code>http://127.0.0.1/…</code> link only starts the sign-in page.</p>
+      <section class="callback" id="callback-section" aria-labelledby="callback-heading">
+        <h2 id="callback-heading">Complete browser sign-in</h2>
+        <p class="help">Complete sign-in in your browser, then copy the full <code>globalprotectcallback://…</code> link from the address bar and paste it here. If the browser asks to open GlobalProtect, copy the link first and choose Cancel. DodoProtect leaves that link assigned to the official GlobalProtect app so the two apps do not compete. Do not paste the <code>http://127.0.0.1/…</code> sign-in page link.</p>
         <label for="callback">Callback URL after sign-in</label>
         <input id="callback" autocomplete="off" spellcheck="false" placeholder="globalprotectcallback://…" />
         <div class="actions">
@@ -135,43 +329,78 @@
         <p class="error" id="callback-error" role="alert"></p>
       </section>
 
-      <section id="gateway-choice-section" hidden>
-        <h2>Choose VPN gateway</h2>
+      <section id="gateway-choice-section" hidden aria-labelledby="gateway-heading">
+        <h2 id="gateway-heading">Choose VPN gateway</h2>
         <p class="help">Select one of the gateways returned by your portal.</p>
         <label for="gateway-choice">Available gateways</label>
         <select id="gateway-choice"></select>
-        <div class="actions">
-          <button class="primary" id="submit-gateway-choice" type="button">Connect to selected gateway</button>
-        </div>
+        <div class="actions"><button class="primary" id="submit-gateway-choice" type="button">Connect to selected gateway</button></div>
         <p class="status" id="gateway-choice-feedback" aria-live="polite"></p>
         <p class="error" id="gateway-choice-error" role="alert"></p>
       </section>
 
-      <section>
-        <h2>Connection diagnostics</h2>
-        <p class="help" id="diagnostic-log-path">Creating a local diagnostic log…</p>
-        <p class="help">The log records this app’s VPN, broker, authentication, gateway, route setup, firewall-rule, and SOCKS5 events. For SOCKS5, it records each destination, result, and byte count, but never traffic contents. It does not monitor unrelated Windows apps. Passwords, tokens, callbacks, and one-time local sign-in URLs are redacted. Hostnames, IP addresses, and device details may appear; review the file before sharing.</p>
-        <div class="actions">
-          <button class="secondary" id="open-diagnostic-log-folder" type="button">Open diagnostics folder</button>
-        </div>
-        <p class="error" id="diagnostic-log-error" role="alert"></p>
+      <section class="tools" aria-labelledby="tools-heading">
+        <div class="tools-heading"><h2 id="tools-heading">Access tools</h2><p>Optional controls for Windows Firewall and compatible apps.</p></div>
+        <details class="tool-row">
+          <summary><span class="tool-summary"><strong>Windows Firewall access</strong><span>Manage the persistent app rule for outbound TCP 443</span></span></summary>
+          <div class="tool-content">
+            <p>Add a persistent Windows Defender Firewall rule for <code>gpclient.exe</code> outbound TCP 443. The rule stays until removed. Explicit block rules, antivirus, or organization policies may still deny traffic.</p>
+            <div class="actions">
+              <button class="primary" id="allow-firewall" type="button">Add access rule</button>
+              <button class="secondary" id="remove-firewall" type="button">Remove app rule</button>
+            </div>
+            <p class="status" id="firewall-status" aria-live="polite"></p>
+            <p class="error" id="firewall-error" role="alert"></p>
+          </div>
+        </details>
+        <details class="tool-row">
+          <summary><span class="tool-summary"><strong>Local SOCKS5 proxy</strong><span id="proxy-status" class="summary-meta" aria-live="polite">Proxy stopped</span></span></summary>
+          <div class="tool-content">
+            <p>When connected, start a loopback-only listener at <code>127.0.0.1:1080</code>. It accepts TCP destinations only when Windows currently routes them through this VPN session’s Wintun adapter; other destinations fail closed. Configure a browser or database client to use this SOCKS5 address. Hostnames resolve with Windows DNS.</p>
+            <div class="actions">
+              <button class="primary" id="start-proxy" type="button" disabled>Start SOCKS5 proxy</button>
+              <button class="secondary" id="stop-proxy" type="button" disabled>Stop proxy</button>
+            </div>
+            <p class="error" id="proxy-error" role="alert"></p>
+          </div>
+        </details>
       </section>
 
-      <section>
-        <h2>Connection messages</h2>
-        <div class="log" id="log" role="log" aria-live="polite"></div>
+      <section class="diagnostics" aria-label="Connection diagnostics">
+        <details>
+          <summary>Diagnostics and connection messages</summary>
+          <div class="diagnostic-content">
+            <p class="help" id="diagnostic-log-path">Creating a local diagnostic log…</p>
+            <p class="help">The log records this app’s VPN, broker, authentication, gateway, route setup, firewall-rule, and SOCKS5 events. For SOCKS5, it records each destination, result, and byte count, but never traffic contents. It does not monitor unrelated Windows apps. Passwords, tokens, callbacks, and one-time local sign-in URLs are redacted. Hostnames, IP addresses, and device details may appear; review the file before sharing.</p>
+            <div class="actions"><button class="secondary" id="open-diagnostic-log-folder" type="button">Open diagnostics folder</button></div>
+            <p class="error" id="diagnostic-log-error" role="alert"></p>
+            <h3>Connection messages</h3>
+            <div class="log" id="log" role="log" aria-live="polite"></div>
+          </div>
+        </details>
       </section>
     </main>
-
-    <script>
+        <script>
       const { invoke } = window.__TAURI__.core;
       const { listen } = window.__TAURI__.event;
       const form = document.getElementById("connect-form");
       const connectButton = document.getElementById("connect");
       const disconnectButton = document.getElementById("disconnect");
+      const savedProfileSelect = document.getElementById("saved-profile-select");
+      const profileNameInput = document.getElementById("profile-name");
+      const saveProfileButton = document.getElementById("save-profile");
+      const deleteProfileButton = document.getElementById("delete-profile");
+      const profileStatus = document.getElementById("profile-status");
+      const portalInput = document.getElementById("portal");
+      const usernameInput = document.getElementById("username");
+      const passwordInput = document.getElementById("password");
       const hipReportInput = document.getElementById("hip-report");
       const gatewayModeSelect = document.getElementById("gateway-mode");
       const routeModeSelect = document.getElementById("route-mode");
+      const routeStrip = document.getElementById("route-strip");
+      const routeDestinationLabel = document.getElementById("route-destination-label");
+      const routeDestination = document.getElementById("route-destination");
+      const routeScopeSummary = document.getElementById("route-scope-summary");
       const intermediateHostInput = document.getElementById("intermediate-host");
       const intermediateRouteFields = document.getElementById("intermediate-route-fields");
       const callbackSection = document.getElementById("callback-section");
@@ -184,10 +413,11 @@
       const allowFirewallButton = document.getElementById("allow-firewall");
       const removeFirewallButton = document.getElementById("remove-firewall");
       const log = document.getElementById("log");
-      const callbackHelp = document.getElementById("callback-help");
       let loginUrl = "";
       let state = "disconnected";
       let proxyAddress = "";
+      let savedProfiles = [];
+      let selectedSavedProfileId = "";
 
       invoke("diagnostic_log_path").then((path) => {
         document.getElementById("diagnostic-log-path").textContent = `Full diagnostics are saved to ${path}`;
@@ -202,18 +432,9 @@
         catch (error) { document.getElementById("diagnostic-log-error").textContent = String(error); }
       });
 
-      invoke("callback_mode").then((mode) => {
-        if (mode === "automatic") {
-          callbackHelp.textContent = "The VPN is not connected yet. Complete sign-in in your browser. If the browser asks to open DodoProtect, choose Open. The callback should return to this app automatically; if it does not, paste the complete globalprotectcallback:// URL here. Gateway behavior follows the Gateway selection option above. The temporary callback handler is removed when this window closes.";
-        } else {
-          const reason = mode.startsWith("manual:") ? mode.slice("manual:".length).trim() : "";
-          const detail = reason ? ` Reason: ${reason}.` : "";
-          callbackHelp.textContent = `The VPN is not connected yet. Complete sign-in in your browser. Automatic handoff is unavailable.${detail} After sign-in, copy the complete URL that starts with globalprotectcallback:// from the browser address bar and paste it here. Do not copy the http://127.0.0.1/… link; it only starts the sign-in page.`;
-        }
-      }).catch(() => {});
-
       const statusNames = {
         connecting: "Starting VPN connection…",
+        reconnecting: "Retrying automatically until you disconnect…",
         "waiting-for-saml": "Not connected — finish browser sign-in",
         authenticating: "Callback received — connecting VPN…",
         "waiting-for-gateway-selection": "Choose a VPN gateway",
@@ -227,9 +448,17 @@
         state = next;
         const connected = next === "connected" || next === "connected-with-warning";
         document.getElementById("status-dot").dataset.state = next;
+        routeStrip.dataset.connectionState = next;
         document.getElementById("status-text").textContent = statusNames[next] || next;
-        connectButton.disabled = next === "connecting" || next === "waiting-for-saml" || next === "authenticating" || next === "waiting-for-gateway-selection" || connected;
+        connectButton.disabled = next === "connecting" || next === "reconnecting" || next === "waiting-for-saml" || next === "authenticating" || next === "waiting-for-gateway-selection" || connected;
         disconnectButton.disabled = next === "disconnected" || next === "failed";
+        disconnectButton.textContent = next === "waiting-for-saml"
+          ? "Cancel sign-in"
+          : next === "reconnecting"
+            ? "Cancel reconnect"
+          : next === "connecting" || next === "authenticating" || next === "waiting-for-gateway-selection"
+            ? "Cancel attempt"
+            : "Disconnect";
         startProxyButton.disabled = !connected || Boolean(proxyAddress);
         stopProxyButton.disabled = !proxyAddress;
       }
@@ -245,15 +474,109 @@
 
       function updateRouteModeHelp() {
         const intermediateOnly = routeModeSelect.value === "intermediate-host";
+        const host = intermediateHostInput.value.trim();
         intermediateRouteFields.hidden = !intermediateOnly;
-        document.getElementById("network-mode-notice").textContent = intermediateOnly
-          ? `Only ${intermediateHostInput.value || "the selected intermediate host"} is routed through the VPN. Windows DNS and other portal routes stay unchanged.`
-          : "The VPN applies the routes and DNS settings from your portal to Windows. The optional SOCKS5 listener is for apps you configure, but it does not isolate Windows routing from other apps.";
+        routeStrip.dataset.mode = intermediateOnly ? "intermediate-host" : "portal";
+        routeDestinationLabel.textContent = intermediateOnly ? "ONLY HOST VIA VPN" : "PORTAL PROVIDED";
+        routeDestination.textContent = intermediateOnly ? (host || "Intermediate server") : "Routes + DNS";
+        routeScopeSummary.textContent = intermediateOnly
+          ? `Only ${host || "the selected host"} is routed through the VPN. Windows DNS and other portal routes stay unchanged.`
+          : "Windows uses the portal’s routes and DNS. SOCKS5 is for apps you configure.";
       }
 
       routeModeSelect.addEventListener("change", updateRouteModeHelp);
       intermediateHostInput.addEventListener("input", updateRouteModeHelp);
       updateRouteModeHelp();
+
+      function applySavedProfile(profileId) {
+        const profile = savedProfiles.find((item) => item.id === profileId);
+        selectedSavedProfileId = profile ? profile.id : "";
+        const saved = Boolean(profile);
+        profileNameInput.disabled = saved;
+        portalInput.disabled = saved;
+        usernameInput.disabled = saved;
+        passwordInput.disabled = saved;
+        saveProfileButton.disabled = saved;
+        deleteProfileButton.disabled = !saved;
+        if (saved) {
+          profileNameInput.value = profile.name;
+          portalInput.value = profile.portal;
+          usernameInput.value = profile.username;
+          passwordInput.value = "";
+          passwordInput.placeholder = "Saved securely in Windows Credential Manager";
+          profileStatus.textContent = "Password is stored securely for this Windows account.";
+        } else {
+          profileNameInput.value = "";
+          portalInput.value = "";
+          usernameInput.value = "";
+          passwordInput.value = "";
+          passwordInput.placeholder = "";
+          profileStatus.textContent = savedProfiles.length
+            ? "Choose a saved connection or enter a new one, then save it for next time."
+            : "Save a connection to avoid entering its details next time. Passwords are protected by Windows Credential Manager.";
+        }
+      }
+
+      async function refreshSavedProfiles(preferredProfileId = "") {
+        savedProfiles = await invoke("list_saved_profiles");
+        savedProfileSelect.replaceChildren();
+        const newOption = document.createElement("option");
+        newOption.value = "";
+        newOption.textContent = "New connection";
+        savedProfileSelect.append(newOption);
+        for (const profile of savedProfiles) {
+          const option = document.createElement("option");
+          option.value = profile.id;
+          option.textContent = `${profile.name} · ${profile.username} @ ${profile.portal}`;
+          savedProfileSelect.append(option);
+        }
+        const selected = savedProfiles.some((profile) => profile.id === preferredProfileId) ? preferredProfileId : "";
+        savedProfileSelect.value = selected;
+        applySavedProfile(selected);
+      }
+
+      savedProfileSelect.addEventListener("change", () => applySavedProfile(savedProfileSelect.value));
+      refreshSavedProfiles().catch((error) => {
+        profileStatus.textContent = `Could not load saved connections: ${String(error)}`;
+      });
+
+      saveProfileButton.addEventListener("click", async () => {
+        document.getElementById("form-error").textContent = "";
+        profileStatus.textContent = "Saving connection…";
+        saveProfileButton.disabled = true;
+        try {
+          const profile = await invoke("save_saved_profile", {
+            name: profileNameInput.value,
+            portal: portalInput.value,
+            username: usernameInput.value,
+            password: passwordInput.value,
+          });
+          passwordInput.value = "";
+          await refreshSavedProfiles(profile.id);
+          profileStatus.textContent = `Saved “${profile.name}”. Its password is protected by Windows Credential Manager.`;
+        } catch (error) {
+          profileStatus.textContent = "";
+          document.getElementById("form-error").textContent = String(error);
+        } finally {
+          if (!selectedSavedProfileId) saveProfileButton.disabled = false;
+        }
+      });
+
+      deleteProfileButton.addEventListener("click", async () => {
+        const profile = savedProfiles.find((item) => item.id === selectedSavedProfileId);
+        if (!profile) return;
+        if (!window.confirm(`Delete saved connection “${profile.name}” and its stored password?`)) return;
+        deleteProfileButton.disabled = true;
+        profileStatus.textContent = "Deleting saved connection…";
+        try {
+          await invoke("delete_saved_profile", { profileId: profile.id });
+          await refreshSavedProfiles();
+          profileStatus.textContent = "Saved connection deleted.";
+        } catch (error) {
+          profileStatus.textContent = String(error);
+          deleteProfileButton.disabled = false;
+        }
+      });
 
       async function updateFirewallAccess(command, button) {
         const status = document.getElementById("firewall-status");
@@ -287,7 +610,6 @@
         document.getElementById("form-error").textContent = "";
         const portal = document.getElementById("portal").value.trim();
         const username = document.getElementById("username").value.trim();
-        const passwordInput = document.getElementById("password");
         const password = passwordInput.value;
         const gatewayMode = gatewayModeSelect.value;
         const routeMode = routeModeSelect.value;
@@ -302,15 +624,26 @@
         loginUrl = "";
         setStatus("connecting");
         try {
-          await invoke("start_vpn", {
-            portal,
-            username,
-            password,
-            hipReport: hipReportInput.checked,
-            gatewayMode,
-            routeMode,
-            intermediateHost,
-          });
+          if (selectedSavedProfileId) {
+            await invoke("start_saved_vpn", {
+              profileId: selectedSavedProfileId,
+              hipReport: hipReportInput.checked,
+              gatewayMode,
+              routeMode,
+              intermediateHost,
+            });
+          } else {
+            passwordInput.value = "";
+            await invoke("start_vpn", {
+              portal,
+              username,
+              password,
+              hipReport: hipReportInput.checked,
+              gatewayMode,
+              routeMode,
+              intermediateHost,
+            });
+          }
         } catch (error) {
           document.getElementById("form-error").textContent = String(error);
           setStatus("disconnected");
@@ -319,9 +652,30 @@
 
       disconnectButton.addEventListener("click", async () => {
         document.getElementById("form-error").textContent = "";
+        if (state === "waiting-for-saml") {
+          disconnectButton.disabled = true;
+          disconnectButton.textContent = "Canceling sign-in…";
+          try {
+            await invoke("cancel_sign_in");
+            loginUrl = "";
+            callbackSection.classList.remove("show");
+            document.getElementById("callback").value = "";
+            document.getElementById("callback-feedback").textContent = "";
+            document.getElementById("callback-error").textContent = "";
+            setStatus("disconnected");
+            document.getElementById("status-text").textContent = "Sign-in canceled — ready to retry";
+          } catch (error) {
+            document.getElementById("form-error").textContent = String(error);
+            if (state === "waiting-for-saml") {
+              disconnectButton.disabled = false;
+              disconnectButton.textContent = "Cancel sign-in";
+            }
+          }
+          return;
+        }
         try {
           await invoke("stop_vpn");
-          document.getElementById("status-text").textContent = "Disconnect requested…";
+          if (state !== "disconnected") document.getElementById("status-text").textContent = "Disconnect requested…";
         } catch (error) {
           document.getElementById("form-error").textContent = String(error);
         }
@@ -355,11 +709,13 @@
         const callbackInput = document.getElementById("callback");
         const callback = callbackInput.value.trim();
         try {
+          setStatus("authenticating");
           await invoke("submit_callback", { callback });
           callbackInput.value = "";
           document.getElementById("callback-feedback").textContent = "Callback sent. The VPN is connecting; wait for the status to show Connected.";
         } catch (error) {
           document.getElementById("callback-error").textContent = String(error);
+          if (state === "authenticating") setStatus("waiting-for-saml");
         }
       });
 
@@ -413,8 +769,10 @@
       });
       listen("gpclient-exit", (event) => {
         gatewayChoiceSection.hidden = true;
-        if (event.payload !== 0 && state !== "disconnected") setStatus("failed");
-        else setStatus("disconnected");
+        if (state !== "reconnecting") {
+          if (event.payload !== 0 && state !== "disconnected") setStatus("failed");
+          else setStatus("disconnected");
+        }
         setProxyAddress("stopped");
       });
       listen("gpclient-proxy-status", (event) => setProxyAddress(event.payload));

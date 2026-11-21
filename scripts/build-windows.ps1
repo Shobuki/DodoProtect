@@ -201,12 +201,10 @@ licenses/vpnc-scripts-COPYING.GPL-2.0-or-later.
 
 To connect, double-click dodoprotect-ui.exe and approve the Windows
 administrator prompt. Enter the portal and username, enter your password when
-prompted by the window, then complete SAML login in your browser. The window
-temporarily registers the globalprotectcallback:// URL handler for this Windows
-user and returns the browser callback automatically. It can take precedence
-over a machine-wide handler without changing that registration. If another
-per-user handler or a pinned Windows default owns the URL scheme, paste the
-callback into the window instead. Select whether the preview should choose a
+prompted by the window, then complete SAML login in your browser. Copy the full
+globalprotectcallback:// URL from the browser address bar and paste it into the
+window. DodoProtect does not register this URL scheme; the installed
+GlobalProtect app keeps ownership. Select whether the preview should choose a
 gateway from the portal's list or automatically try gateways in priority
 order. The manual list comes from the portal and is not hardcoded. Use
 Disconnect to end the session. The CLI is also available from an elevated

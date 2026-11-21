@@ -1,7 +1,7 @@
 #[cfg(windows)]
-mod callback_protocol;
-#[cfg(windows)]
 mod diagnostics;
+#[cfg(windows)]
+mod saved_profiles;
 #[cfg(windows)]
 mod socks_proxy;
 #[cfg(windows)]

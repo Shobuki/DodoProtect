@@ -1,4 +1,5 @@
 use std::{
+  collections::HashSet,
   ffi::OsStr,
   io::{BufRead, BufReader, Read, Write},
   net::{SocketAddr, TcpStream},
@@ -14,8 +15,8 @@ use std::{
   time::Duration,
 };
 
-use super::callback_protocol::{CallbackRelay, ProtocolRegistration, forward_callback_argument};
 use super::diagnostics::Diagnostics;
+use super::saved_profiles::{self, SavedProfile};
 use super::socks_proxy::SocksProxy;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
@@ -45,15 +46,30 @@ struct ClientState {
   process: Arc<Mutex<Option<Arc<Mutex<Child>>>>>,
   broker_process: Arc<Mutex<Option<Arc<Mutex<Child>>>>>,
   pending_password: Arc<Mutex<Option<Zeroizing<String>>>>,
+  reconnect_config: Arc<Mutex<Option<ReconnectConfig>>>,
+  auto_reconnect_pending: Arc<AtomicBool>,
+  reconnect_loop_active: Arc<AtomicBool>,
+  reconnect_attempts: Arc<AtomicU64>,
+  broker_failure_detected: Arc<AtomicBool>,
+  local_socket_block_detected: Arc<AtomicBool>,
   connected: Arc<AtomicBool>,
   network_setup_warning: Arc<AtomicBool>,
   vpn_interface_alias: Arc<Mutex<Option<String>>>,
   socks_proxy: Arc<Mutex<Option<SocksProxy>>>,
-  callback_relay: Arc<Mutex<Option<CallbackRelay>>>,
-  protocol_registration: Arc<Mutex<Option<ProtocolRegistration>>>,
-  callback_mode: Arc<Mutex<String>>,
   gateway_choices: Arc<Mutex<Vec<GatewayChoice>>>,
+  expected_exit_processes: Arc<Mutex<HashSet<u32>>>,
   diagnostics: Diagnostics,
+}
+
+#[derive(Clone)]
+struct ReconnectConfig {
+  portal: String,
+  username: String,
+  password: Zeroizing<String>,
+  hip_report: bool,
+  gateway_mode: String,
+  route_mode: String,
+  intermediate_host: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -81,8 +97,47 @@ fn start_vpn(
   route_mode: String,
   intermediate_host: String,
 ) -> Result<(), String> {
+  let password = Zeroizing::new(password);
   state.diagnostics.record("ui", "connect_clicked", serde_json::json!({}));
-  if let Err(error) = validate_start_fields(&portal, &username, &password) {
+  state.reconnect_loop_active.store(true, Ordering::Release);
+  state.auto_reconnect_pending.store(false, Ordering::Release);
+  state.reconnect_attempts.store(0, Ordering::Release);
+  state.broker_failure_detected.store(false, Ordering::Release);
+  let result = start_vpn_with_config(
+    app,
+    state.inner().clone(),
+    ReconnectConfig {
+      portal,
+      username,
+      password,
+      hip_report,
+      gateway_mode,
+      route_mode,
+      intermediate_host,
+    },
+    false,
+  );
+  if result.is_err() {
+    state.reconnect_loop_active.store(false, Ordering::Release);
+  }
+  result
+}
+
+fn start_vpn_with_config(
+  app: AppHandle,
+  state: ClientState,
+  config: ReconnectConfig,
+  automatic_reconnect: bool,
+) -> Result<(), String> {
+  if !state.reconnect_loop_active.load(Ordering::Acquire) {
+    return Ok(());
+  }
+  if automatic_reconnect
+    && (!state.reconnect_loop_active.load(Ordering::Acquire) || !state.auto_reconnect_pending.load(Ordering::Acquire))
+  {
+    return Ok(());
+  }
+  if let Err(error) = validate_start_fields(&config.portal, &config.username, config.password.as_str()) {
     state.diagnostics.record(
       "ui",
       "connection_attempt_rejected",
@@ -90,7 +145,7 @@ fn start_vpn(
     );
     return Err(error);
   }
-  if !matches!(gateway_mode.as_str(), "manual" | "auto") {
+  if !matches!(config.gateway_mode.as_str(), "manual" | "auto") {
     let error = "Choose either manual or automatic gateway selection.".to_owned();
     state.diagnostics.record(
       "ui",
@@ -99,7 +154,7 @@ fn start_vpn(
     );
     return Err(error);
   }
-  let intermediate_host = match validate_route_mode(&route_mode, &intermediate_host) {
+  let intermediate_host = match validate_route_mode(&config.route_mode, &config.intermediate_host) {
     Ok(host) => host,
     Err(error) => {
       state.diagnostics.record(
@@ -114,12 +169,13 @@ fn start_vpn(
     "ui",
     "connection_attempt_started",
     serde_json::json!({
+      "automatic_reconnect": automatic_reconnect,
       "portal_supplied": true,
       "username_supplied": true,
-      "gateway_mode": gateway_mode.as_str(),
-      "route_mode": route_mode.as_str(),
+      "gateway_mode": config.gateway_mode.as_str(),
+      "route_mode": config.route_mode.as_str(),
       "intermediate_host": intermediate_host.map(|host| host.to_string()),
-      "hip_report": hip_report,
+      "hip_report": config.hip_report,
     }),
   );
   let mut running = state.process.lock().map_err(|_| "VPN process state is unavailable")?;
@@ -136,13 +192,21 @@ fn start_vpn(
     *running = None;
   }
 
-  if let Err(error) = ensure_gpservice_running(state.inner(), app.clone()) {
+  if let Err(error) = ensure_gpservice_running(&state, app.clone()) {
     state.diagnostics.record(
       "ui",
       "connection_attempt_failed",
       serde_json::json!({ "stage": "broker_start", "reason": error.as_str() }),
     );
     return Err(error);
+  }
+  if automatic_reconnect
+    && (!state.reconnect_loop_active.load(Ordering::Acquire) || !state.auto_reconnect_pending.load(Ordering::Acquire))
+  {
+    state
+      .diagnostics
+      .record("vpn", "automatic_reconnect_cancelled", serde_json::json!({}));
+    return Ok(());
   }
   let executable = match gpclient_path() {
     Some(executable) => executable,
@@ -156,7 +220,7 @@ fn start_vpn(
       return Err(error);
     }
   };
-  stop_socks_proxy_state(state.inner());
+  stop_socks_proxy_state(&state);
   state
     .gateway_choices
     .lock()
@@ -164,6 +228,7 @@ fn start_vpn(
     .clear();
   state.connected.store(false, Ordering::Release);
   state.network_setup_warning.store(false, Ordering::Release);
+  state.local_socket_block_detected.store(false, Ordering::Release);
   let interface_alias = format!(
     "GPOC-{}-{}",
     std::process::id(),
@@ -179,9 +244,9 @@ fn start_vpn(
   let mut command = Command::new(&executable);
   command.args([
     "connect",
-    portal.as_str(),
+    config.portal.as_str(),
     "--user",
-    username.as_str(),
+    config.username.as_str(),
     "--browser",
     "manual",
     "--service",
@@ -189,16 +254,24 @@ fn start_vpn(
     interface_alias.as_str(),
     "--passwd-on-stdin",
   ]);
-  if gateway_mode == "manual" {
+  if config.gateway_mode == "manual" {
     command.arg("--windows-gateway-selection");
   } else {
     command.arg("--auto-gateway");
   }
-  if hip_report {
+  if config.hip_report {
     command.arg("--hip");
   }
   if let Some(host) = intermediate_host {
     command.arg("--windows-intermediate-host").arg(host.to_string());
+  }
+  if !state.reconnect_loop_active.load(Ordering::Acquire)
+    || (automatic_reconnect && !state.auto_reconnect_pending.load(Ordering::Acquire))
+  {
+    state
+      .diagnostics
+      .record("vpn", "connection_start_cancelled", serde_json::json!({}));
+    return Ok(());
   }
   command
     .current_dir(working_directory)
@@ -215,6 +288,15 @@ fn start_vpn(
     );
     format!("Could not start gpclient.exe: {error}")
   })?;
+  if !state.reconnect_loop_active.load(Ordering::Acquire)
+    || (automatic_reconnect && !state.auto_reconnect_pending.load(Ordering::Acquire))
+  {
+    let _ = child.kill();
+    state
+      .diagnostics
+      .record("vpn", "connection_start_cancelled", serde_json::json!({}));
+    return Ok(());
+  }
   state.diagnostics.record(
     "ui",
     "gpclient_started",
@@ -229,7 +311,13 @@ fn start_vpn(
   let pending_password = Arc::clone(&state.pending_password);
   *pending_password
     .lock()
-    .map_err(|_| "VPN password state is unavailable")? = Some(Zeroizing::new(password));
+    .map_err(|_| "VPN password state is unavailable")? = Some(config.password.clone());
+  *state
+    .reconnect_config
+    .lock()
+    .map_err(|_| "VPN reconnect state is unavailable")? = Some(config);
+  state.reconnect_loop_active.store(true, Ordering::Release);
+  state.auto_reconnect_pending.store(false, Ordering::Release);
   *running = Some(Arc::clone(&child));
   drop(running);
 
@@ -242,6 +330,7 @@ fn start_vpn(
     Arc::clone(&state.connected),
     Arc::clone(&state.network_setup_warning),
     Arc::clone(&state.gateway_choices),
+    Arc::clone(&state.local_socket_block_detected),
     state.diagnostics.clone(),
     app.clone(),
   );
@@ -253,11 +342,80 @@ fn start_vpn(
     Arc::clone(&state.connected),
     Arc::clone(&state.network_setup_warning),
     Arc::clone(&state.gateway_choices),
+    Arc::clone(&state.local_socket_block_detected),
     state.diagnostics.clone(),
     app.clone(),
   );
-  spawn_process_monitor(child, state.inner().clone(), app.clone());
+  spawn_process_monitor(child, state, app.clone());
   Ok(())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn list_saved_profiles(state: State<'_, ClientState>) -> Result<Vec<SavedProfile>, String> {
+  state
+    .diagnostics
+    .record("profile", "list_requested", serde_json::json!({}));
+  let profiles = saved_profiles::list_profiles()?;
+  state
+    .diagnostics
+    .record("profile", "list_loaded", serde_json::json!({ "count": profiles.len() }));
+  Ok(profiles)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn save_saved_profile(
+  state: State<'_, ClientState>,
+  name: String,
+  portal: String,
+  username: String,
+  password: String,
+) -> Result<SavedProfile, String> {
+  state
+    .diagnostics
+    .record("profile", "save_requested", serde_json::json!({}));
+  let profile = saved_profiles::save_profile(name, portal, username, Zeroizing::new(password))?;
+  state
+    .diagnostics
+    .record("profile", "saved", serde_json::json!({ "profile_id": profile.id }));
+  Ok(profile)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn delete_saved_profile(state: State<'_, ClientState>, profile_id: String) -> Result<(), String> {
+  saved_profiles::delete_profile(&profile_id)?;
+  state
+    .diagnostics
+    .record("profile", "deleted", serde_json::json!({ "profile_id": profile_id }));
+  Ok(())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn start_saved_vpn(
+  app: AppHandle,
+  state: State<'_, ClientState>,
+  profile_id: String,
+  hip_report: bool,
+  gateway_mode: String,
+  route_mode: String,
+  intermediate_host: String,
+) -> Result<(), String> {
+  let (profile, password) = saved_profiles::load_profile(&profile_id)?;
+  state.diagnostics.record(
+    "profile",
+    "connection_started_from_saved_profile",
+    serde_json::json!({ "profile_id": profile.id }),
+  );
+  start_vpn(
+    app,
+    state,
+    profile.portal,
+    profile.username,
+    password.to_string(),
+    hip_report,
+    gateway_mode,
+    route_mode,
+    intermediate_host,
+  )
 }
 
 fn ensure_gpservice_running(state: &ClientState, app: AppHandle) -> Result<(), String> {
@@ -327,17 +485,28 @@ fn ensure_gpservice_running(state: &ClientState, app: AppHandle) -> Result<(), S
     .ok_or("Could not capture gpservice startup status")?;
   let stderr = child.stderr.take().ok_or("Could not capture gpservice errors")?;
   let child = Arc::new(Mutex::new(child));
-  spawn_service_output_reader(stderr, "stderr", app.clone(), state.diagnostics.clone());
+  spawn_service_output_reader(
+    stderr,
+    "stderr",
+    app.clone(),
+    Arc::clone(&state.local_socket_block_detected),
+    state.diagnostics.clone(),
+  );
 
   let (ready_tx, ready_rx) = mpsc::sync_channel(1);
   let diagnostics = state.diagnostics.clone();
-  thread::spawn(move || wait_for_gpservice_ready(stdout, ready_tx, app, diagnostics));
+  let local_socket_block_detected = Arc::clone(&state.local_socket_block_detected);
+  let ready_app = app.clone();
+  thread::spawn(move || {
+    wait_for_gpservice_ready(stdout, ready_tx, ready_app, local_socket_block_detected, diagnostics)
+  });
   match ready_rx.recv_timeout(Duration::from_secs(15)) {
     Ok(Ok(())) => {
-      *running = Some(child);
+      *running = Some(Arc::clone(&child));
       state
         .diagnostics
         .record("gpservice", "broker_ready", serde_json::json!({}));
+      spawn_broker_monitor(child, state.clone(), app);
       Ok(())
     }
     Ok(Err(error)) => {
@@ -372,24 +541,134 @@ fn wait_for_gpservice_ready<R: Read + Send + 'static>(
   stdout: R,
   ready: mpsc::SyncSender<Result<(), String>>,
   app: AppHandle,
+  local_socket_block_detected: Arc<AtomicBool>,
   diagnostics: Diagnostics,
 ) {
   let mut reader = BufReader::new(stdout);
   match read_service_ready_observed(&mut reader, |line| {
-    emit_service_line(&app, "stdout", line.as_bytes(), false, &diagnostics);
+    emit_service_line(
+      &app,
+      "stdout",
+      line.as_bytes(),
+      false,
+      &local_socket_block_detected,
+      &diagnostics,
+    );
   }) {
     Ok(()) => {
       diagnostics.record("gpservice", "broker_ready_marker_received", serde_json::json!({}));
       // Keep the pipe's reader alive after READY. The broker gives its stdout
       // handle to OpenConnect's vpnc-script child, so dropping it here causes
       // Windows Script Host output to hit a broken pipe during VPN setup.
-      spawn_service_output_reader(reader, "stdout", app, diagnostics);
+      spawn_service_output_reader(reader, "stdout", app, local_socket_block_detected, diagnostics);
       let _ = ready.send(Ok(()));
     }
     Err(error) => {
       let _ = ready.send(Err(error));
     }
   }
+}
+
+fn spawn_broker_monitor(child: Arc<Mutex<Child>>, state: ClientState, app: AppHandle) {
+  let process_id = child.lock().map(|child| child.id()).unwrap_or_default();
+  thread::spawn(move || {
+    loop {
+      let result = child.lock().map(|mut child| child.try_wait());
+      match result {
+        Ok(Ok(Some(status))) => {
+          state.diagnostics.record(
+            "gpservice",
+            "broker_process_exited",
+            serde_json::json!({ "process_id": process_id, "exit_code": status.code(), "success": status.success() }),
+          );
+          let is_current_broker = if let Ok(mut running) = state.broker_process.lock() {
+            if running.as_ref().is_some_and(|candidate| Arc::ptr_eq(candidate, &child)) {
+              *running = None;
+              true
+            } else {
+              false
+            }
+          } else {
+            false
+          };
+          if !is_current_broker {
+            break;
+          }
+
+          if !state.connected.swap(false, Ordering::AcqRel) || !state.reconnect_loop_active.load(Ordering::Acquire) {
+            break;
+          }
+          state.broker_failure_detected.store(true, Ordering::Release);
+
+          state.diagnostics.record(
+            "vpn",
+            "broker_exit_triggered_reconnect",
+            serde_json::json!({ "broker_process_id": process_id }),
+          );
+          emit_status(&app, &state.diagnostics, "reconnecting");
+          let _ = app.emit(
+          "gpclient-output",
+          OutputEvent {
+            stream: "stderr",
+            line: "The DodoProtect service stopped during the VPN session. Reconnecting automatically; retries continue until you disconnect.".to_owned(),
+          },
+        );
+
+          let vpn_child = state.process.lock().ok().and_then(|running| running.clone());
+          if let Some(vpn_child) = vpn_child {
+            let vpn_process_id = vpn_child.lock().map(|child| child.id()).unwrap_or_default();
+            let signalled =
+              vpn_process_id != 0 && unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, vpn_process_id) } != 0;
+            if !signalled {
+              if let Ok(mut child) = vpn_child.lock() {
+                let _ = child.kill();
+              }
+            } else {
+              thread::spawn(move || {
+                for _ in 0..30 {
+                  thread::sleep(Duration::from_millis(500));
+                  if vpn_child
+                    .lock()
+                    .ok()
+                    .and_then(|mut child| child.try_wait().ok().flatten())
+                    .is_some()
+                  {
+                    return;
+                  }
+                }
+                if let Ok(mut child) = vpn_child.lock()
+                  && child.try_wait().ok().flatten().is_none()
+                {
+                  let _ = child.kill();
+                }
+              });
+            }
+          } else if let Some(config) = state.reconnect_config.lock().ok().and_then(|config| config.clone()) {
+            clear_connection_state(&state, &app);
+            schedule_automatic_reconnect(state.clone(), app.clone(), config, "gpservice_exited");
+          }
+          break;
+        }
+        Ok(Ok(None)) => thread::sleep(Duration::from_millis(500)),
+        Ok(Err(error)) => {
+          state.diagnostics.record(
+            "gpservice",
+            "broker_process_monitor_failed",
+            serde_json::json!({ "process_id": process_id, "error": error.to_string() }),
+          );
+          break;
+        }
+        Err(_) => {
+          state.diagnostics.record(
+            "gpservice",
+            "broker_process_state_lock_failed",
+            serde_json::json!({ "process_id": process_id }),
+          );
+          break;
+        }
+      }
+    }
+  });
 }
 
 #[cfg(test)]
@@ -414,6 +693,7 @@ fn spawn_service_output_reader<R: Read + Send + 'static>(
   reader: R,
   stream: &'static str,
   app: AppHandle,
+  local_socket_block_detected: Arc<AtomicBool>,
   diagnostics: Diagnostics,
 ) {
   thread::spawn(move || {
@@ -425,7 +705,14 @@ fn spawn_service_output_reader<R: Read + Send + 'static>(
       let count = match source.read(&mut bytes) {
         Ok(0) => {
           if !line.is_empty() {
-            emit_service_line(&app, stream, &line, truncated, &diagnostics);
+            emit_service_line(
+              &app,
+              stream,
+              &line,
+              truncated,
+              &local_socket_block_detected,
+              &diagnostics,
+            );
           }
           break;
         }
@@ -442,7 +729,14 @@ fn spawn_service_output_reader<R: Read + Send + 'static>(
       };
       for byte in &bytes[..count] {
         if *byte == b'\n' {
-          emit_service_line(&app, stream, &line, truncated, &diagnostics);
+          emit_service_line(
+            &app,
+            stream,
+            &line,
+            truncated,
+            &local_socket_block_detected,
+            &diagnostics,
+          );
           line.clear();
           truncated = false;
         } else if line.len() < MAX_OUTPUT_LINE {
@@ -455,10 +749,25 @@ fn spawn_service_output_reader<R: Read + Send + 'static>(
   });
 }
 
-fn emit_service_line(app: &AppHandle, stream: &'static str, bytes: &[u8], truncated: bool, diagnostics: &Diagnostics) {
+fn emit_service_line(
+  app: &AppHandle,
+  stream: &'static str,
+  bytes: &[u8],
+  truncated: bool,
+  local_socket_block_detected: &AtomicBool,
+  diagnostics: &Diagnostics,
+) {
   let mut line = String::from_utf8_lossy(bytes).trim_end().to_owned();
   if truncated {
     line.push_str(" … [line truncated]");
+  }
+  if is_windows_socket_block_line(&line) {
+    local_socket_block_detected.store(true, Ordering::Release);
+    diagnostics.record(
+      "network",
+      "windows_socket_block_detected",
+      serde_json::json!({ "process": "gpservice" }),
+    );
   }
   diagnostics.output_line("gpservice", stream, &line);
   let _ = app.emit(
@@ -468,6 +777,13 @@ fn emit_service_line(app: &AppHandle, stream: &'static str, bytes: &[u8], trunca
       line: diagnostics.redact_line(&line),
     },
   );
+}
+
+fn is_windows_socket_block_line(line: &str) -> bool {
+  let line = line.to_ascii_lowercase();
+  line.contains("os error 10013")
+    || line.contains("code: 10013")
+    || line.contains("forbidden by its access permissions")
 }
 
 fn stop_child(child: &Arc<Mutex<Child>>) {
@@ -592,15 +908,6 @@ fn submit_gateway_choice(app: AppHandle, state: State<'_, ClientState>, index: u
 }
 
 #[tauri::command]
-fn callback_mode(state: State<'_, ClientState>) -> String {
-  state
-    .callback_mode
-    .lock()
-    .map(|mode| mode.clone())
-    .unwrap_or_else(|_| "manual".to_owned())
-}
-
-#[tauri::command]
 fn diagnostic_log_path(state: State<'_, ClientState>) -> Result<String, String> {
   state
     .diagnostics
@@ -664,8 +971,26 @@ fn stop_vpn(app: AppHandle, state: State<'_, ClientState>) -> Result<(), String>
     .process
     .lock()
     .map_err(|_| "VPN process state is unavailable")?
-    .clone()
-    .ok_or_else(|| "No VPN connection is running".to_owned())?;
+    .clone();
+  let Some(child) = child else {
+    let pending = state.auto_reconnect_pending.swap(false, Ordering::AcqRel);
+    let loop_active = state.reconnect_loop_active.swap(false, Ordering::AcqRel);
+    if pending || loop_active {
+      state
+        .diagnostics
+        .record("ui", "automatic_reconnect_cancelled", serde_json::json!({}));
+      state.reconnect_attempts.store(0, Ordering::Release);
+      if let Ok(mut config) = state.reconnect_config.lock() {
+        config.take();
+      }
+      if let Ok(mut password) = state.pending_password.lock() {
+        password.take();
+      }
+      emit_status(&app, &state.diagnostics, "disconnected");
+      return Ok(());
+    }
+    return Err("No VPN connection is running".to_owned());
+  };
   let mut child = child.lock().map_err(|_| "VPN process state is unavailable")?;
   if child.try_wait().map_err(|error| error.to_string())?.is_some() {
     state.diagnostics.record(
@@ -673,6 +998,12 @@ fn stop_vpn(app: AppHandle, state: State<'_, ClientState>) -> Result<(), String>
       "disconnect_ignored",
       serde_json::json!({ "reason": "gpclient_already_exited" }),
     );
+    state.auto_reconnect_pending.store(false, Ordering::Release);
+    state.reconnect_loop_active.store(false, Ordering::Release);
+    state.reconnect_attempts.store(0, Ordering::Release);
+    if let Ok(mut config) = state.reconnect_config.lock() {
+      config.take();
+    }
     return Ok(());
   }
   state.diagnostics.record(
@@ -680,7 +1011,16 @@ fn stop_vpn(app: AppHandle, state: State<'_, ClientState>) -> Result<(), String>
     "disconnect_requested",
     serde_json::json!({ "process_id": child.id() }),
   );
+  let process_id = child.id();
+  state
+    .expected_exit_processes
+    .lock()
+    .map_err(|_| "VPN process state is unavailable")?
+    .insert(process_id);
   if unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.id()) } == 0 {
+    if let Ok(mut expected) = state.expected_exit_processes.lock() {
+      expected.remove(&process_id);
+    }
     let error = format!(
       "Could not request a graceful disconnect: {}",
       std::io::Error::last_os_error()
@@ -697,11 +1037,105 @@ fn stop_vpn(app: AppHandle, state: State<'_, ClientState>) -> Result<(), String>
     "disconnect_signal_sent",
     serde_json::json!({ "process_id": child.id() }),
   );
+  state.auto_reconnect_pending.store(false, Ordering::Release);
+  state.reconnect_loop_active.store(false, Ordering::Release);
+  state.reconnect_attempts.store(0, Ordering::Release);
   state.connected.store(false, Ordering::Release);
+  if let Ok(mut config) = state.reconnect_config.lock() {
+    config.take();
+  }
   stop_socks_proxy_state(state.inner());
   let _ = app.emit("gpclient-proxy-status", "stopped");
   let _ = state.pending_password.lock().map(|mut value| value.take());
   Ok(())
+}
+
+#[tauri::command]
+fn cancel_sign_in(app: AppHandle, state: State<'_, ClientState>) -> Result<(), String> {
+  if state.connected.load(Ordering::Acquire) {
+    return Err("The VPN is connected; use Disconnect to close the session safely".to_owned());
+  }
+  state.reconnect_loop_active.store(false, Ordering::Release);
+  state.auto_reconnect_pending.store(false, Ordering::Release);
+  state.reconnect_attempts.store(0, Ordering::Release);
+  if let Ok(mut config) = state.reconnect_config.lock() {
+    config.take();
+  }
+  let process = state
+    .process
+    .lock()
+    .map_err(|_| "VPN process state is unavailable")?
+    .clone();
+  let Some(process) = process else {
+    state
+      .diagnostics
+      .record("ui", "browser_signin_cancel_no_process", serde_json::json!({}));
+    finish_sign_in_cancel(&app, state.inner(), None);
+    return Ok(());
+  };
+  let mut child = process.lock().map_err(|_| "VPN process state is unavailable")?;
+  if child.try_wait().map_err(|error| error.to_string())?.is_some() {
+    drop(child);
+    if let Ok(mut running) = state.process.lock()
+      && running
+        .as_ref()
+        .is_some_and(|candidate| Arc::ptr_eq(candidate, &process))
+    {
+      *running = None;
+    }
+    finish_sign_in_cancel(&app, state.inner(), None);
+    return Ok(());
+  }
+  let process_id = child.id();
+  state.diagnostics.record(
+    "ui",
+    "browser_signin_cancel_requested",
+    serde_json::json!({ "process_id": process_id }),
+  );
+  state
+    .expected_exit_processes
+    .lock()
+    .map_err(|_| "VPN process state is unavailable")?
+    .insert(process_id);
+  if let Err(kill_error) = child.kill() {
+    if child.try_wait().ok().flatten().is_none() {
+      if let Ok(mut expected) = state.expected_exit_processes.lock() {
+        expected.remove(&process_id);
+      }
+      state.diagnostics.record(
+        "ui",
+        "browser_signin_cancel_failed",
+        serde_json::json!({ "error": kill_error.to_string() }),
+      );
+      return Err(format!("Could not cancel browser sign-in: {kill_error}"));
+    }
+  }
+  child
+    .wait()
+    .map_err(|error| format!("Sign-in was stopped but its process did not close cleanly: {error}"))?;
+  drop(child);
+  if let Ok(mut running) = state.process.lock()
+    && running
+      .as_ref()
+      .is_some_and(|candidate| Arc::ptr_eq(candidate, &process))
+  {
+    *running = None;
+  }
+  finish_sign_in_cancel(&app, state.inner(), Some(process_id));
+  Ok(())
+}
+
+fn finish_sign_in_cancel(app: &AppHandle, state: &ClientState, process_id: Option<u32>) {
+  clear_connection_state(state, app);
+  if let Ok(mut choices) = state.gateway_choices.lock() {
+    choices.clear();
+  }
+  state.diagnostics.record(
+    "ui",
+    "browser_signin_cancelled",
+    serde_json::json!({ "process_id": process_id }),
+  );
+  emit_status(app, &state.diagnostics, "disconnected");
 }
 
 #[tauri::command]
@@ -796,18 +1230,6 @@ fn open_auth_url(url: String, state: State<'_, ClientState>) -> Result<(), Strin
       );
       Err(format!("Could not open the authentication page: {error}"))
     }
-  }
-}
-
-fn cleanup_callback_integration(state: &ClientState) {
-  if let Ok(mut registration) = state.protocol_registration.lock() {
-    registration.take();
-  }
-  if let Ok(mut relay) = state.callback_relay.lock() {
-    relay.take();
-  }
-  if let Ok(mut mode) = state.callback_mode.lock() {
-    *mode = "manual".to_owned();
   }
 }
 
@@ -977,6 +1399,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
   connected: Arc<AtomicBool>,
   network_setup_warning: Arc<AtomicBool>,
   gateway_choices: Arc<Mutex<Vec<GatewayChoice>>>,
+  local_socket_block_detected: Arc<AtomicBool>,
   diagnostics: Diagnostics,
   app: AppHandle,
 ) {
@@ -998,6 +1421,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
               &connected,
               &network_setup_warning,
               &gateway_choices,
+              &local_socket_block_detected,
               &diagnostics,
               &app,
             );
@@ -1026,6 +1450,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
             &connected,
             &network_setup_warning,
             &gateway_choices,
+            &local_socket_block_detected,
             &diagnostics,
             &app,
           );
@@ -1050,6 +1475,7 @@ fn process_output_line(
   connected: &AtomicBool,
   network_setup_warning: &AtomicBool,
   gateway_choices: &Arc<Mutex<Vec<GatewayChoice>>>,
+  local_socket_block_detected: &AtomicBool,
   diagnostics: &Diagnostics,
   app: &AppHandle,
 ) {
@@ -1058,6 +1484,14 @@ fn process_output_line(
     line.push_str(" … [line truncated]");
   }
   diagnostics.output_line("gpclient", stream, &line);
+  if is_windows_socket_block_line(&line) {
+    local_socket_block_detected.store(true, Ordering::Release);
+    diagnostics.record(
+      "network",
+      "windows_socket_block_detected",
+      serde_json::json!({ "process": "gpclient" }),
+    );
+  }
   if let Some(payload) = line.strip_prefix("GPCLIENT_GATEWAY_CHOICES:")
     && let Ok(choices) = serde_json::from_str::<Vec<GatewayChoice>>(payload)
     && !choices.is_empty()
@@ -1094,7 +1528,7 @@ fn process_output_line(
     }
   }
 
-  if let Some(url) = extract_http_url(&line) {
+  if let Some(url) = extract_auth_url(&line) {
     diagnostics.record(
       "auth",
       "browser_signin_url_opened",
@@ -1199,7 +1633,10 @@ mod tests {
   }
 }
 
-fn extract_http_url(line: &str) -> Option<String> {
+fn extract_auth_url(line: &str) -> Option<String> {
+  if !line.contains("auth server started at:") {
+    return None;
+  }
   let start = line.find("https://").or_else(|| line.find("http://"))?;
   let rest = &line[start..];
   let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
@@ -1208,27 +1645,74 @@ fn extract_http_url(line: &str) -> Option<String> {
 }
 
 fn spawn_process_monitor(child: Arc<Mutex<Child>>, state: ClientState, app: AppHandle) {
+  let process_id = child.lock().map(|child| child.id()).unwrap_or_default();
   thread::spawn(move || {
     loop {
       let result = child.lock().map(|mut child| child.try_wait());
       match result {
         Ok(Ok(Some(status))) => {
+          thread::sleep(Duration::from_millis(250));
+          let was_connected = state.connected.swap(false, Ordering::AcqRel);
+          let local_socket_blocked = state.local_socket_block_detected.load(Ordering::Acquire);
+          let broker_failed = state.broker_failure_detected.swap(false, Ordering::AcqRel);
           state.diagnostics.record(
             "gpclient",
             "process_exited",
             serde_json::json!({ "exit_code": status.code(), "success": status.success() }),
           );
-          if let Ok(mut running) = state.process.lock()
-            && running.as_ref().is_some_and(|candidate| Arc::ptr_eq(candidate, &child))
-          {
-            *running = None;
+          let is_current_process = if let Ok(mut running) = state.process.lock() {
+            if running.as_ref().is_some_and(|candidate| Arc::ptr_eq(candidate, &child)) {
+              *running = None;
+              true
+            } else {
+              false
+            }
+          } else {
+            false
+          };
+          let expected_exit = state
+            .expected_exit_processes
+            .lock()
+            .map(|mut expected| expected.remove(&process_id))
+            .unwrap_or(false);
+          if !is_current_process {
+            state.diagnostics.record(
+              "gpclient",
+              "stale_process_exit_ignored",
+              serde_json::json!({ "process_id": process_id }),
+            );
+            break;
           }
+          let reconnect_config = if state.reconnect_loop_active.load(Ordering::Acquire) && !expected_exit {
+            state.reconnect_config.lock().ok().and_then(|config| config.clone())
+          } else {
+            None
+          };
           clear_connection_state(&state, &app);
-          emit_status(
-            &app,
-            &state.diagnostics,
-            if status.success() { "disconnected" } else { "failed" },
-          );
+          if let Some(config) = reconnect_config {
+            let reason = if broker_failed {
+              "gpservice_exited"
+            } else if local_socket_blocked {
+              "windows_socket_block_10013"
+            } else if was_connected {
+              "unexpected_vpn_process_exit"
+            } else {
+              "vpn_process_exit_before_connected"
+            };
+            schedule_automatic_reconnect(state.clone(), app.clone(), config, reason);
+          } else {
+            state.reconnect_loop_active.store(false, Ordering::Release);
+            state.reconnect_attempts.store(0, Ordering::Release);
+            emit_status(
+              &app,
+              &state.diagnostics,
+              if status.success() || expected_exit {
+                "disconnected"
+              } else {
+                "failed"
+              },
+            );
+          }
           let _ = app.emit("gpclient-exit", status.code());
           break;
         }
@@ -1263,10 +1747,90 @@ fn spawn_process_monitor(child: Arc<Mutex<Child>>, state: ClientState, app: AppH
   });
 }
 
+fn schedule_automatic_reconnect(state: ClientState, app: AppHandle, config: ReconnectConfig, reason: &str) {
+  if !state.reconnect_loop_active.load(Ordering::Acquire) {
+    return;
+  }
+  let attempt = state
+    .reconnect_attempts
+    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+      Some(current.saturating_add(1))
+    })
+    .unwrap_or(0)
+    .saturating_add(1);
+  let delay_seconds = reconnect_delay_seconds(attempt);
+  state.auto_reconnect_pending.store(true, Ordering::Release);
+  state.diagnostics.record(
+    "vpn",
+    "automatic_reconnect_scheduled",
+    serde_json::json!({
+      "attempt": attempt,
+      "delay_seconds": delay_seconds,
+      "retry_limit": "unlimited",
+      "reason": reason,
+    }),
+  );
+  emit_status(&app, &state.diagnostics, "reconnecting");
+  let block_detail = if reason == "windows_socket_block_10013" {
+    " Windows reported socket error 10013; retries will continue, but a local network filter may keep blocking them."
+  } else {
+    ""
+  };
+  let _ = app.emit(
+    "gpclient-output",
+    OutputEvent {
+      stream: "stderr",
+      line: format!(
+        "VPN connection ended. Retry {attempt} in {delay_seconds} seconds; retries continue until you disconnect or close DodoProtect. Browser sign-in may be required again.{block_detail}"
+      ),
+    },
+  );
+
+  thread::spawn(move || {
+    thread::sleep(Duration::from_secs(delay_seconds));
+    if !state.reconnect_loop_active.load(Ordering::Acquire) || !state.auto_reconnect_pending.load(Ordering::Acquire) {
+      return;
+    }
+    state.diagnostics.record(
+      "vpn",
+      "automatic_reconnect_started",
+      serde_json::json!({ "attempt": attempt }),
+    );
+    if let Err(error) = start_vpn_with_config(app.clone(), state.clone(), config.clone(), true) {
+      if !state.reconnect_loop_active.load(Ordering::Acquire) {
+        return;
+      }
+      state.auto_reconnect_pending.store(false, Ordering::Release);
+      state.diagnostics.record(
+        "vpn",
+        "automatic_reconnect_attempt_failed",
+        serde_json::json!({ "attempt": attempt, "reason": error.as_str() }),
+      );
+      let _ = app.emit(
+        "gpclient-output",
+        OutputEvent {
+          stream: "stderr",
+          line: format!("Reconnect attempt {attempt} could not start: {error}. Trying again automatically."),
+        },
+      );
+      schedule_automatic_reconnect(state, app, config, "reconnect_start_failed");
+    }
+  });
+}
+
+fn reconnect_delay_seconds(attempt: u64) -> u64 {
+  let exponent = attempt.saturating_sub(1).min(5) as u32;
+  (3_u64 << exponent).min(60)
+}
+
 fn clear_connection_state(state: &ClientState, app: &AppHandle) {
   state.connected.store(false, Ordering::Release);
+  state.auto_reconnect_pending.store(false, Ordering::Release);
   if let Ok(mut password) = state.pending_password.lock() {
     password.take();
+  }
+  if let Ok(mut config) = state.reconnect_config.lock() {
+    config.take();
   }
   stop_socks_proxy_state(state);
   if let Ok(mut alias) = state.vpn_interface_alias.lock() {
@@ -1442,9 +2006,6 @@ fn allocate_hidden_console() {
 }
 
 pub fn run() {
-  if handle_auth_callback_invocation() {
-    return;
-  }
   if !webview2_runtime_installed() {
     show_missing_webview2_message();
     return;
@@ -1483,26 +2044,26 @@ pub fn run() {
           serde_json::json!({ "process_id": std::process::id() }),
         );
       }
-      let mode = match setup_callback_integration(&integration_state, app.handle().clone()) {
-        Ok(()) => "automatic".to_owned(),
-        Err(error) => format!("manual: {error}"),
-      };
       integration_state.diagnostics.record(
         "auth",
         "callback_integration_configured",
-        serde_json::json!({ "mode": mode.as_str() }),
+        serde_json::json!({
+          "mode": "manual",
+          "reason": "The globalprotectcallback URL handler is reserved for the installed GlobalProtect app",
+        }),
       );
-      if let Ok(mut callback_mode) = integration_state.callback_mode.lock() {
-        *callback_mode = mode;
-      }
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
       start_vpn,
+      start_saved_vpn,
+      list_saved_profiles,
+      save_saved_profile,
+      delete_saved_profile,
       submit_callback,
       submit_gateway_choice,
-      callback_mode,
       stop_vpn,
+      cancel_sign_in,
       start_socks_proxy,
       stop_socks_proxy,
       open_auth_url,
@@ -1516,7 +2077,16 @@ pub fn run() {
         app_state
           .diagnostics
           .record("ui", "application_close_requested", serde_json::json!({}));
-        cleanup_callback_integration(&app_state);
+        app_state.auto_reconnect_pending.store(false, Ordering::Release);
+        app_state.reconnect_loop_active.store(false, Ordering::Release);
+        app_state.reconnect_attempts.store(0, Ordering::Release);
+        app_state.connected.store(false, Ordering::Release);
+        if let Ok(mut config) = app_state.reconnect_config.lock() {
+          config.take();
+        }
+        if let Ok(mut password) = app_state.pending_password.lock() {
+          password.take();
+        }
         stop_socks_proxy_state(&app_state);
         if let Ok(process) = app_state.process.lock()
           && let Some(child) = process.as_ref()
@@ -1535,35 +2105,4 @@ pub fn run() {
     let message = wide(&format!("The Windows connection window could not start:\n\n{error}"));
     show_error_message("Windows preview UI failed", &message);
   }
-}
-
-fn setup_callback_integration(state: &ClientState, app: AppHandle) -> Result<(), String> {
-  let relay = CallbackRelay::start(Arc::clone(&state.process), app, state.diagnostics.clone())?;
-  let executable = std::env::current_exe().map_err(|error| format!("Could not locate this app: {error}"))?;
-  let registration = ProtocolRegistration::install(&executable)?;
-  *state
-    .callback_relay
-    .lock()
-    .map_err(|_| "Browser callback state is unavailable".to_owned())? = Some(relay);
-  *state
-    .protocol_registration
-    .lock()
-    .map_err(|_| "Browser callback state is unavailable".to_owned())? = Some(registration);
-  Ok(())
-}
-
-fn handle_auth_callback_invocation() -> bool {
-  let mut arguments = std::env::args().skip(1);
-  if arguments.next().as_deref() != Some("--auth-callback") {
-    return false;
-  }
-  let result = arguments
-    .next()
-    .ok_or_else(|| "Windows did not provide the browser callback URL".to_owned())
-    .and_then(|callback| forward_callback_argument(&callback));
-  if let Err(error) = result {
-    let message = wide(&error);
-    show_error_message("DodoProtect browser sign-in", &message);
-  }
-  true
 }
