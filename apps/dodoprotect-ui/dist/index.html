@@ -68,7 +68,17 @@
       .dot[data-state="connecting"], .dot[data-state="reconnecting"], .dot[data-state="waiting-for-saml"], .dot[data-state="authenticating"], .dot[data-state="waiting-for-gateway-selection"] { border-color: var(--warning); background: #F2B544; }
       .dot[data-state="failed"] { border-color: var(--error); background: var(--error); }
       main { width: min(100%, 760px); margin: 0 auto; padding: 10px 18px 20px; }
-      .connection-heading { margin: 0 0 8px; }
+      .connection-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin: 0 0 8px; }
+      .connection-heading-copy { min-width: 0; }
+      .connection-heading-actions { flex: 0 0 auto; text-align: right; }
+      .connection-heading-actions button { min-height: 35px; padding: 6px 11px; border: 1px solid #789AA3; border-radius: 6px; background: #FFFFFF; color: var(--ink); font-size: 12px; font-weight: 700; }
+      .connection-heading-actions button:hover:not(:disabled) { background: #E7F5F8; border-color: var(--route-ink); }
+      .connection-heading-actions button:disabled { opacity: 0.65; }
+      .connection-heading-actions .help { max-width: 230px; margin-left: auto; }
+      .secondary-window-note { margin: 0 0 9px; padding: 9px 11px; border: 1px solid #81BCCA; border-left: 4px solid var(--cyan); border-radius: 7px; background: #E8F6F9; }
+      .secondary-window-note strong { display: block; font-size: 12px; }
+      .secondary-window-note p { margin: 4px 0 0; color: #294F59; font-size: 12px; line-height: 1.4; }
+      .secondary-window-note[hidden] { display: none; }
       h2 { margin: 0; font-size: 19px; line-height: 1.25; letter-spacing: -0.025em; font-weight: 700; }
       h3 { margin: 0; font-size: 14px; line-height: 1.35; font-weight: 700; }
       .intro { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
@@ -78,6 +88,7 @@
       .saved-profile .field { margin-bottom: 5px; }
       .saved-profile .actions { margin-top: 5px; }
       input:disabled { border-color: #B8D0D5; background: #EAF4F6; color: #45646D; opacity: 1; }
+      select:disabled { border-color: #B8D0D5; background: #EAF4F6; color: #45646D; opacity: 1; }
       .identity-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
       .field { min-width: 0; margin: 0 0 6px; }
       .field.wide { grid-column: 1 / -1; }
@@ -171,6 +182,11 @@
         main { padding: 13px 16px 22px; }
         .connection-panel { padding: 13px; }
       }
+      @media (max-width: 560px) {
+        .connection-heading { align-items: stretch; flex-direction: column; gap: 7px; }
+        .connection-heading-actions { text-align: left; }
+        .connection-heading-actions .help { margin-left: 0; }
+      }
       @media (min-width: 480px) {
         .route-fields { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 12px; }
       }
@@ -213,8 +229,20 @@
 
     <main>
       <section class="connection-heading" aria-labelledby="vpn-heading">
-        <h2 id="vpn-heading">VPN connection</h2>
-        <p class="intro">Sign in to your portal, choose a gateway, and review VPN routing.</p>
+        <div class="connection-heading-copy">
+          <h2 id="vpn-heading">VPN connection</h2>
+          <p class="intro">Sign in to your portal, choose a gateway, and review VPN routing.</p>
+        </div>
+        <div class="connection-heading-actions" id="primary-window-actions">
+          <button id="open-second-connection" type="button">Open second VPN</button>
+          <p class="help">Opens a separate window with its own status and Disconnect button.</p>
+          <p class="help" id="second-window-feedback" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <section class="secondary-window-note" id="secondary-window-note" hidden aria-label="Second VPN session">
+        <strong>VPN 2 · Separate connection</strong>
+        <p>Choose the other saved connection and a different server IP. This window routes only that host through VPN 2; Windows DNS and the first VPN’s routes stay unchanged. Each window has its own status and Disconnect button.</p>
       </section>
 
       <section class="connection-panel" aria-label="Connection settings">
@@ -354,9 +382,21 @@
           </div>
         </details>
         <details class="tool-row">
+          <summary><span class="tool-summary"><strong>Cloudflare WARP</strong><span id="warp-status" class="summary-meta" aria-live="polite">Checking status…</span></span></summary>
+          <div class="tool-content">
+            <p>Disconnect Cloudflare WARP through its own client. This asks WARP to remove its tunnel and network filters; it does not uninstall WARP. A managed Always On policy may reject the request or reconnect it.</p>
+            <div class="actions">
+              <button class="secondary" id="disconnect-warp" type="button" disabled>Disconnect Cloudflare WARP</button>
+              <button class="secondary" id="check-warp-status" type="button">Check status</button>
+            </div>
+            <p class="status" id="warp-feedback" role="status" aria-live="polite"></p>
+            <p class="error" id="warp-error" role="alert"></p>
+          </div>
+        </details>
+        <details class="tool-row">
           <summary><span class="tool-summary"><strong>Local SOCKS5 proxy</strong><span id="proxy-status" class="summary-meta" aria-live="polite">Proxy stopped</span></span></summary>
           <div class="tool-content">
-            <p>When connected, start a loopback-only listener at <code>127.0.0.1:1080</code>. It accepts TCP destinations only when Windows currently routes them through this VPN session’s Wintun adapter; other destinations fail closed. Configure a browser or database client to use this SOCKS5 address. Hostnames resolve with Windows DNS.</p>
+            <p>When connected, start a loopback-only listener at <code id="proxy-listen-address">127.0.0.1:1080</code>. It accepts TCP destinations only when Windows currently routes them through this VPN session’s Wintun adapter; other destinations fail closed. Configure a browser or database client to use this SOCKS5 address. Hostnames resolve with Windows DNS.</p>
             <div class="actions">
               <button class="primary" id="start-proxy" type="button" disabled>Start SOCKS5 proxy</button>
               <button class="secondary" id="stop-proxy" type="button" disabled>Stop proxy</button>
@@ -371,7 +411,7 @@
           <summary>Diagnostics and connection messages</summary>
           <div class="diagnostic-content">
             <p class="help" id="diagnostic-log-path">Creating a local diagnostic log…</p>
-            <p class="help">The log records this app’s VPN, broker, authentication, gateway, route setup, firewall-rule, and SOCKS5 events. For SOCKS5, it records each destination, result, and byte count, but never traffic contents. It does not monitor unrelated Windows apps. Passwords, tokens, callbacks, and one-time local sign-in URLs are redacted. Hostnames, IP addresses, and device details may appear; review the file before sharing.</p>
+            <p class="help">The log records this app’s VPN, broker, authentication, gateway, route setup, firewall-rule, Cloudflare WARP status/disconnect, and SOCKS5 events. For SOCKS5, it records each destination, result, and byte count, but never traffic contents. It does not monitor unrelated Windows apps. Passwords, tokens, callbacks, and one-time local sign-in URLs are redacted. Hostnames, IP addresses, and device details may appear; review the file before sharing.</p>
             <div class="actions"><button class="secondary" id="open-diagnostic-log-folder" type="button">Open diagnostics folder</button></div>
             <p class="error" id="diagnostic-log-error" role="alert"></p>
             <h3>Connection messages</h3>
@@ -412,10 +452,15 @@
       const stopProxyButton = document.getElementById("stop-proxy");
       const allowFirewallButton = document.getElementById("allow-firewall");
       const removeFirewallButton = document.getElementById("remove-firewall");
+      const disconnectWarpButton = document.getElementById("disconnect-warp");
+      const checkWarpStatusButton = document.getElementById("check-warp-status");
+      const openSecondConnectionButton = document.getElementById("open-second-connection");
+      const secondaryWindowNote = document.getElementById("secondary-window-note");
       const log = document.getElementById("log");
       let loginUrl = "";
       let state = "disconnected";
       let proxyAddress = "";
+      let secondaryConnectionWindow = false;
       let savedProfiles = [];
       let selectedSavedProfileId = "";
 
@@ -430,6 +475,22 @@
         document.getElementById("diagnostic-log-error").textContent = "";
         try { await invoke("open_diagnostic_log_folder"); }
         catch (error) { document.getElementById("diagnostic-log-error").textContent = String(error); }
+      });
+
+      openSecondConnectionButton.addEventListener("click", async () => {
+        const feedback = document.getElementById("second-window-feedback");
+        feedback.textContent = "Opening the second VPN window…";
+        openSecondConnectionButton.disabled = true;
+        try {
+          await invoke("open_second_connection_window", {
+            sourceProfileId: selectedSavedProfileId || null,
+          });
+          feedback.textContent = "VPN 2 opened separately. Choose its connection in the new window.";
+        } catch (error) {
+          feedback.textContent = String(error);
+        } finally {
+          openSecondConnectionButton.disabled = false;
+        }
       });
 
       const statusNames = {
@@ -480,7 +541,9 @@
         routeDestinationLabel.textContent = intermediateOnly ? "ONLY HOST VIA VPN" : "PORTAL PROVIDED";
         routeDestination.textContent = intermediateOnly ? (host || "Intermediate server") : "Routes + DNS";
         routeScopeSummary.textContent = intermediateOnly
-          ? `Only ${host || "the selected host"} is routed through the VPN. Windows DNS and other portal routes stay unchanged.`
+          ? secondaryConnectionWindow
+            ? `Only ${host || "the selected host"} is routed through VPN 2. Windows DNS and other routes stay unchanged.`
+            : `Only ${host || "the selected host"} is routed through the VPN. Windows DNS and other portal routes stay unchanged.`
           : "Windows uses the portal’s routes and DNS. SOCKS5 is for apps you configure.";
       }
 
@@ -533,11 +596,44 @@
         const selected = savedProfiles.some((profile) => profile.id === preferredProfileId) ? preferredProfileId : "";
         savedProfileSelect.value = selected;
         applySavedProfile(selected);
+        return savedProfiles;
       }
 
       savedProfileSelect.addEventListener("change", () => applySavedProfile(savedProfileSelect.value));
-      refreshSavedProfiles().catch((error) => {
-        profileStatus.textContent = `Could not load saved connections: ${String(error)}`;
+      async function initializeConnectionWindow() {
+        const info = await invoke("connection_window_info");
+        secondaryConnectionWindow = info.secondaryConnection;
+        document.getElementById("proxy-listen-address").textContent = `127.0.0.1:${info.proxyPort}`;
+        if (secondaryConnectionWindow) {
+          document.title = "DodoProtect — VPN 2";
+          document.getElementById("primary-window-actions").hidden = true;
+          secondaryWindowNote.hidden = false;
+          routeModeSelect.value = "intermediate-host";
+          routeModeSelect.disabled = true;
+          routeModeSelect.querySelector('option[value="portal"]').disabled = true;
+          intermediateHostInput.required = true;
+          updateRouteModeHelp();
+        }
+        const profiles = await refreshSavedProfiles();
+        if (secondaryConnectionWindow) {
+          const otherProfile = info.suggestedProfileId
+            ? profiles.find((profile) => profile.id !== info.suggestedProfileId)
+            : null;
+          if (otherProfile) {
+            savedProfileSelect.value = otherProfile.id;
+            applySavedProfile(otherProfile.id);
+          } else {
+            savedProfileSelect.value = "";
+            applySavedProfile("");
+            profileStatus.textContent = "Choose the other saved connection, or enter the second portal here.";
+          }
+        }
+      }
+      initializeConnectionWindow().catch((error) => {
+        profileStatus.textContent = `Could not prepare this connection window: ${String(error)}`;
+        refreshSavedProfiles().catch((profileError) => {
+          profileStatus.textContent = `Could not load saved connections: ${String(profileError)}`;
+        });
       });
 
       saveProfileButton.addEventListener("click", async () => {
@@ -703,6 +799,45 @@
 
       allowFirewallButton.addEventListener("click", () => updateFirewallAccess("request_firewall_access", allowFirewallButton));
       removeFirewallButton.addEventListener("click", () => updateFirewallAccess("remove_firewall_access", removeFirewallButton));
+
+      async function refreshCloudflareWarpStatus() {
+        const status = document.getElementById("warp-status");
+        const error = document.getElementById("warp-error");
+        error.textContent = "";
+        status.textContent = "Checking status…";
+        checkWarpStatusButton.disabled = true;
+        disconnectWarpButton.disabled = true;
+        try {
+          const result = await invoke("cloudflare_warp_status");
+          status.textContent = `WARP ${result.toLowerCase()}`;
+          disconnectWarpButton.disabled = result === "Disconnected";
+        } catch (reason) {
+          status.textContent = "Status unavailable";
+          error.textContent = String(reason);
+        } finally {
+          checkWarpStatusButton.disabled = false;
+        }
+      }
+
+      checkWarpStatusButton.addEventListener("click", refreshCloudflareWarpStatus);
+      disconnectWarpButton.addEventListener("click", async () => {
+        if (!window.confirm("Disconnect Cloudflare WARP now? This may change how your internet traffic is routed. You can reconnect WARP from its app.")) return;
+        document.getElementById("warp-error").textContent = "";
+        document.getElementById("warp-feedback").textContent = "Sending disconnect request…";
+        disconnectWarpButton.disabled = true;
+        checkWarpStatusButton.disabled = true;
+        try {
+          document.getElementById("warp-feedback").textContent = await invoke("disconnect_cloudflare_warp");
+          await refreshCloudflareWarpStatus();
+        } catch (reason) {
+          document.getElementById("warp-feedback").textContent = "";
+          document.getElementById("warp-error").textContent = String(reason);
+          disconnectWarpButton.disabled = false;
+        } finally {
+          checkWarpStatusButton.disabled = false;
+        }
+      });
+      refreshCloudflareWarpStatus();
 
       document.getElementById("submit-callback").addEventListener("click", async () => {
         document.getElementById("callback-error").textContent = "";

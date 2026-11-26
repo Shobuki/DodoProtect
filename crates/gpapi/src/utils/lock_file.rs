@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+use common::constants::gp_service_instance_id;
 #[cfg(not(windows))]
 use common::constants::GP_SERVICE_LOCK_FILE;
 use thiserror::Error;
@@ -17,11 +19,14 @@ pub fn dev_service_lock_file_path(bootstrap_socket: impl AsRef<Path>) -> PathBuf
 pub fn gpservice_lock_file_path() -> PathBuf {
   #[cfg(windows)]
   {
-    return std::env::var_os("LOCALAPPDATA")
+    let root = std::env::var_os("LOCALAPPDATA")
       .map(PathBuf::from)
       .unwrap_or_else(std::env::temp_dir)
-      .join("DodoProtect")
-      .join("gpservice.lock");
+      .join("DodoProtect");
+    return match gp_service_instance_id() {
+      Some(instance_id) => root.join("instances").join(instance_id).join("gpservice.lock"),
+      None => root.join("gpservice.lock"),
+    };
   }
 
   #[cfg(not(windows))]

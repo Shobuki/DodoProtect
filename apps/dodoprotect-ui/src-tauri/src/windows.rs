@@ -18,8 +18,10 @@ use std::{
 use super::diagnostics::Diagnostics;
 use super::saved_profiles::{self, SavedProfile};
 use super::socks_proxy::SocksProxy;
+use common::constants::GP_SERVICE_INSTANCE_ID_ENV;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+use uuid::Uuid;
 use windows_sys::Win32::{
   System::{
     Console::{AllocConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent, GetConsoleWindow},
@@ -37,11 +39,13 @@ use zeroize::Zeroizing;
 
 const MAX_OUTPUT_LINE: usize = 8 * 1024;
 const GP_SERVICE_READY: &str = "GP_CONNECT_SERVICE_READY";
+const STARTUP_PROFILE_ID_ENV: &str = "DODOPROTECT_STARTUP_PROFILE_ID";
+const SECONDARY_CONNECTION_ENV: &str = "DODOPROTECT_SECONDARY_CONNECTION";
 const WEBVIEW2_CLIENT_KEY: &str = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
 const FIREWALL_RULE_NAME: &str = "DodoProtect (app-managed) - gpclient HTTPS";
 static NEXT_INTERFACE_ID: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct ClientState {
   process: Arc<Mutex<Option<Arc<Mutex<Child>>>>>,
   broker_process: Arc<Mutex<Option<Arc<Mutex<Child>>>>>,
@@ -58,7 +62,40 @@ struct ClientState {
   socks_proxy: Arc<Mutex<Option<SocksProxy>>>,
   gateway_choices: Arc<Mutex<Vec<GatewayChoice>>>,
   expected_exit_processes: Arc<Mutex<HashSet<u32>>>,
+  broker_instance_id: String,
+  secondary_connection: bool,
+  suggested_profile_id: Option<String>,
+  secondary_window_process: Arc<Mutex<Option<Child>>>,
   diagnostics: Diagnostics,
+}
+
+impl Default for ClientState {
+  fn default() -> Self {
+    Self {
+      process: Arc::default(),
+      broker_process: Arc::default(),
+      pending_password: Arc::default(),
+      reconnect_config: Arc::default(),
+      auto_reconnect_pending: Arc::default(),
+      reconnect_loop_active: Arc::default(),
+      reconnect_attempts: Arc::default(),
+      broker_failure_detected: Arc::default(),
+      local_socket_block_detected: Arc::default(),
+      connected: Arc::default(),
+      network_setup_warning: Arc::default(),
+      vpn_interface_alias: Arc::default(),
+      socks_proxy: Arc::default(),
+      gateway_choices: Arc::default(),
+      expected_exit_processes: Arc::default(),
+      broker_instance_id: Uuid::new_v4().simple().to_string(),
+      secondary_connection: std::env::var_os(SECONDARY_CONNECTION_ENV).is_some(),
+      suggested_profile_id: std::env::var(STARTUP_PROFILE_ID_ENV)
+        .ok()
+        .filter(|value| !value.trim().is_empty()),
+      secondary_window_process: Arc::default(),
+      diagnostics: Diagnostics::default(),
+    }
+  }
 }
 
 #[derive(Clone)]
@@ -85,6 +122,14 @@ struct OutputEvent {
   line: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectionWindowInfo {
+  secondary_connection: bool,
+  suggested_profile_id: Option<String>,
+  proxy_port: u16,
+}
+
 #[tauri::command(rename_all = "camelCase")]
 fn start_vpn(
   app: AppHandle,
@@ -97,6 +142,11 @@ fn start_vpn(
   route_mode: String,
   intermediate_host: String,
 ) -> Result<(), String> {
+  if state.secondary_connection && route_mode != "intermediate-host" {
+    return Err(
+      "The second VPN window must use Route only one host to keep Windows routes and DNS clear.".to_owned(),
+    );
+  }
   let password = Zeroizing::new(password);
   state.diagnostics.record("ui", "connect_clicked", serde_json::json!({}));
   state.reconnect_loop_active.store(true, Ordering::Release);
@@ -275,6 +325,7 @@ fn start_vpn_with_config(
   }
   command
     .current_dir(working_directory)
+    .env(GP_SERVICE_INSTANCE_ID_ENV, &state.broker_instance_id)
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
@@ -439,7 +490,7 @@ fn ensure_gpservice_running(state: &ClientState, app: AppHandle) -> Result<(), S
     *running = None;
   }
 
-  if gpservice_health_check() {
+  if gpservice_health_check(&state.broker_instance_id) {
     state
       .diagnostics
       .record("gpservice", "existing_broker_health_check_ok", serde_json::json!({}));
@@ -459,6 +510,7 @@ fn ensure_gpservice_running(state: &ClientState, app: AppHandle) -> Result<(), S
   child
     .arg("--windows-brokered")
     .current_dir(working_directory)
+    .env(GP_SERVICE_INSTANCE_ID_ENV, &state.broker_instance_id)
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
@@ -793,8 +845,8 @@ fn stop_child(child: &Arc<Mutex<Child>>) {
   }
 }
 
-fn gpservice_health_check() -> bool {
-  let path = gpservice_lock_file_path();
+fn gpservice_health_check(instance_id: &str) -> bool {
+  let path = gpservice_lock_file_path(instance_id);
   let Ok(content) = std::fs::read_to_string(path) else {
     return false;
   };
@@ -826,12 +878,69 @@ fn gpservice_health_check() -> bool {
   response[..read].starts_with(b"HTTP/1.1 200") || response[..read].starts_with(b"HTTP/1.0 200")
 }
 
-fn gpservice_lock_file_path() -> PathBuf {
+fn gpservice_lock_file_path(instance_id: &str) -> PathBuf {
   std::env::var_os("LOCALAPPDATA")
     .map(PathBuf::from)
     .unwrap_or_else(std::env::temp_dir)
     .join("DodoProtect")
+    .join("instances")
+    .join(instance_id)
     .join("gpservice.lock")
+}
+
+#[tauri::command]
+fn connection_window_info(state: State<'_, ClientState>) -> ConnectionWindowInfo {
+  ConnectionWindowInfo {
+    secondary_connection: state.secondary_connection,
+    suggested_profile_id: state.suggested_profile_id.clone(),
+    proxy_port: if state.secondary_connection { 1081 } else { 1080 },
+  }
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn open_second_connection_window(
+  state: State<'_, ClientState>,
+  source_profile_id: Option<String>,
+) -> Result<(), String> {
+  if state.secondary_connection {
+    return Err("This is the second VPN window. Use the first window to open another connection.".to_owned());
+  }
+
+  let mut child_slot = state
+    .secondary_window_process
+    .lock()
+    .map_err(|_| "Second VPN window state is unavailable")?;
+  if let Some(child) = child_slot.as_mut() {
+    if child.try_wait().map_err(|error| error.to_string())?.is_none() {
+      return Err("The second VPN window is already open.".to_owned());
+    }
+    *child_slot = None;
+  }
+
+  let executable = std::env::current_exe().map_err(|error| format!("Could not find DodoProtect: {error}"))?;
+  let working_directory = executable
+    .parent()
+    .ok_or_else(|| "DodoProtect executable has no parent directory".to_owned())?
+    .to_path_buf();
+  let mut command = Command::new(executable);
+  command
+    .current_dir(working_directory)
+    .env_remove(STARTUP_PROFILE_ID_ENV)
+    .creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
+  command.env(SECONDARY_CONNECTION_ENV, "1");
+  if let Some(profile_id) = source_profile_id.filter(|value| !value.trim().is_empty()) {
+    command.env(STARTUP_PROFILE_ID_ENV, profile_id);
+  }
+  let child = command
+    .spawn()
+    .map_err(|error| format!("Could not open the second VPN window: {error}"))?;
+  state.diagnostics.record(
+    "ui",
+    "second_connection_window_opened",
+    serde_json::json!({ "process_id": child.id() }),
+  );
+  *child_slot = Some(child);
+  Ok(())
 }
 
 #[tauri::command]
@@ -1161,7 +1270,8 @@ fn start_socks_proxy(app: AppHandle, state: State<'_, ClientState>) -> Result<St
   if let Some(proxy) = proxy_slot.as_ref() {
     return Ok(proxy.address().to_string());
   }
-  let proxy = match SocksProxy::start(interface_alias.clone(), state.diagnostics.clone()) {
+  let proxy_port = if state.secondary_connection { 1081 } else { 1080 };
+  let proxy = match SocksProxy::start(interface_alias.clone(), proxy_port, state.diagnostics.clone()) {
     Ok(proxy) => proxy,
     Err(error) => {
       state.diagnostics.record(
@@ -1170,7 +1280,7 @@ fn start_socks_proxy(app: AppHandle, state: State<'_, ClientState>) -> Result<St
         serde_json::json!({ "interface": interface_alias, "error": error.to_string() }),
       );
       return Err(format!(
-        "Could not start the local SOCKS5 proxy on 127.0.0.1:1080: {error}"
+        "Could not start the local SOCKS5 proxy on 127.0.0.1:{proxy_port}: {error}"
       ));
     }
   };
@@ -1389,6 +1499,85 @@ fn remove_firewall_access_impl() -> Result<String, String> {
   }
 
   Ok("Removed the app-managed Windows Firewall rule.".to_owned())
+}
+
+fn cloudflare_warp_cli_path() -> Result<PathBuf, String> {
+  let mut candidates = Vec::new();
+  for variable in ["ProgramFiles", "ProgramFiles(x86)"] {
+    if let Some(root) = std::env::var_os(variable) {
+      candidates.push(
+        PathBuf::from(root)
+          .join("Cloudflare")
+          .join("Cloudflare WARP")
+          .join("warp-cli.exe"),
+      );
+    }
+  }
+  candidates
+    .into_iter()
+    .find(|path| path.is_file())
+    .ok_or_else(|| "Cloudflare WARP CLI was not found in its standard Windows install location.".to_owned())
+}
+
+fn run_cloudflare_warp_cli(arguments: &[&str]) -> Result<String, String> {
+  let executable = cloudflare_warp_cli_path()?;
+  let output = Command::new(executable)
+    .args(arguments)
+    .output()
+    .map_err(|error| format!("Could not start Cloudflare WARP CLI: {error}"))?;
+  let text = if output.stdout.is_empty() {
+    String::from_utf8_lossy(&output.stderr).trim().to_owned()
+  } else {
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+  };
+  if !output.status.success() {
+    return Err(if text.is_empty() {
+      format!("Cloudflare WARP rejected the request (exit code {}).", output.status)
+    } else {
+      format!("Cloudflare WARP rejected the request: {text}")
+    });
+  }
+  Ok(text)
+}
+
+fn parse_cloudflare_warp_status(output: &str) -> &'static str {
+  let output = output.to_ascii_lowercase();
+  if output.contains("disconnected") || output.contains("not connected") {
+    "Disconnected"
+  } else if output.contains("connecting") {
+    "Connecting"
+  } else if output.contains("connected") {
+    "Connected"
+  } else {
+    "Unknown"
+  }
+}
+
+#[tauri::command]
+fn cloudflare_warp_status(state: State<'_, ClientState>) -> Result<String, String> {
+  let result = run_cloudflare_warp_cli(&["status"]).map(|output| parse_cloudflare_warp_status(&output).to_owned());
+  state.diagnostics.record(
+    "network",
+    "cloudflare_warp_status_checked",
+    serde_json::json!({ "status": result.as_deref().unwrap_or("unavailable") }),
+  );
+  result
+}
+
+#[tauri::command]
+fn disconnect_cloudflare_warp(state: State<'_, ClientState>) -> Result<String, String> {
+  state
+    .diagnostics
+    .record("network", "cloudflare_warp_disconnect_requested", serde_json::json!({}));
+  let result = run_cloudflare_warp_cli(&["disconnect"]).map(|_| {
+    "Disconnect request sent to Cloudflare WARP. Check its status below; a managed Always On policy may reconnect it.".to_owned()
+  });
+  state.diagnostics.record(
+    "network",
+    if result.is_ok() { "cloudflare_warp_disconnect_accepted" } else { "cloudflare_warp_disconnect_failed" },
+    serde_json::json!({ "result": result.as_ref().map(|message| message.as_str()).unwrap_or_else(|error| error.as_str()) }),
+  );
+  result
 }
 
 fn spawn_output_reader<R: Read + Send + 'static>(
@@ -2029,6 +2218,14 @@ pub fn run() {
   let result = tauri::Builder::default()
     .manage(state)
     .setup(move |app| {
+      if let Some(window) = app.get_webview_window("main") {
+        let title = if integration_state.secondary_connection {
+          "DodoProtect — VPN 2"
+        } else {
+          "DodoProtect — VPN 1"
+        };
+        let _ = window.set_title(title);
+      }
       if let Err(error) = integration_state.diagnostics.start() {
         let _ = app.emit(
           "gpclient-output",
@@ -2041,7 +2238,11 @@ pub fn run() {
         integration_state.diagnostics.record(
           "ui",
           "application_started",
-          serde_json::json!({ "process_id": std::process::id() }),
+          serde_json::json!({
+            "process_id": std::process::id(),
+            "connection_window": if integration_state.secondary_connection { 2 } else { 1 },
+            "broker_instance_id": integration_state.broker_instance_id.as_str(),
+          }),
         );
       }
       integration_state.diagnostics.record(
@@ -2055,6 +2256,8 @@ pub fn run() {
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
+      connection_window_info,
+      open_second_connection_window,
       start_vpn,
       start_saved_vpn,
       list_saved_profiles,
@@ -2070,7 +2273,9 @@ pub fn run() {
       diagnostic_log_path,
       open_diagnostic_log_folder,
       request_firewall_access,
-      remove_firewall_access
+      remove_firewall_access,
+      cloudflare_warp_status,
+      disconnect_cloudflare_warp
     ])
     .on_window_event(move |_window, event| {
       if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {

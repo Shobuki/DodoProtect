@@ -9,6 +9,7 @@ license.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+common = { path = "../../../crates/common" }
 tauri.workspace = true
 chrono.workspace = true
 regex.workspace = true

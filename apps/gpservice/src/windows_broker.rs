@@ -25,9 +25,6 @@ use windows_sys::Win32::{
 };
 
 use crate::{credential_lease, session_registry::SessionRegistry};
-use common::constants::GP_SERVICE_WINDOWS_CREDENTIAL_PIPE;
-
-pub(crate) const CREDENTIAL_PIPE: &str = GP_SERVICE_WINDOWS_CREDENTIAL_PIPE;
 const MAX_CLIENTS: usize = 8;
 // At capacity, allow eight leased clients plus the just-accepted instance and
 // the replacement listener created before that client is rejected.
@@ -51,8 +48,9 @@ impl CredentialServer {
       bail!("Windows brokered mode requires an elevated process");
     }
 
-    let mut listener = create_pipe(true)?;
-    info!("Windows broker credential pipe listening at {CREDENTIAL_PIPE}");
+    let credential_pipe = common::constants::gp_service_windows_credential_pipe();
+    let mut listener = create_pipe(true, &credential_pipe)?;
+    info!("Windows broker credential pipe listening at {credential_pipe}");
     let _ = ready.send(());
 
     let permits = Arc::new(Semaphore::new(MAX_CLIENTS));
@@ -68,7 +66,7 @@ impl CredentialServer {
         connected = listener.connect() => {
           connected.context("Failed to accept a Windows broker client")?;
           let pipe = listener;
-          listener = create_pipe(false)?;
+          listener = create_pipe(false, &credential_pipe)?;
 
           match is_same_user_and_session(&pipe) {
             Ok(true) => {}
@@ -103,15 +101,15 @@ impl CredentialServer {
   }
 }
 
-fn create_pipe(first_instance: bool) -> anyhow::Result<NamedPipeServer> {
+fn create_pipe(first_instance: bool, credential_pipe: &str) -> anyhow::Result<NamedPipeServer> {
   let mut options = ServerOptions::new();
   options
     .first_pipe_instance(first_instance)
     .reject_remote_clients(true)
     .max_instances(MAX_PIPE_INSTANCES);
   options
-    .create(CREDENTIAL_PIPE)
-    .with_context(|| format!("Failed to create Windows broker credential pipe {CREDENTIAL_PIPE}"))
+    .create(credential_pipe)
+    .with_context(|| format!("Failed to create Windows broker credential pipe {credential_pipe}"))
 }
 
 #[cfg(test)]

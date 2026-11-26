@@ -37,16 +37,15 @@ const SOCKS5_ADDRESS_UNSUPPORTED: u8 = 8;
 const SOCKS5_NETWORK_UNREACHABLE: u8 = 3;
 const SOCKS5_HOST_UNREACHABLE: u8 = 4;
 const MAX_CLIENTS: usize = 64;
-const LISTEN_ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 1080);
-
 pub(crate) struct SocksProxy {
   address: SocketAddr,
   cancellation: CancellationToken,
 }
 
 impl SocksProxy {
-  pub(crate) fn start(vpn_interface_alias: String, diagnostics: Diagnostics) -> io::Result<Self> {
-    let listener = std::net::TcpListener::bind(LISTEN_ADDRESS)?;
+  pub(crate) fn start(vpn_interface_alias: String, port: u16, diagnostics: Diagnostics) -> io::Result<Self> {
+    let listen_address = SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), port);
+    let listener = std::net::TcpListener::bind(listen_address)?;
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
     let cancellation = CancellationToken::new();

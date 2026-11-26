@@ -26,6 +26,8 @@ Users enter a portal and account details, complete browser-based SAML sign-in, a
 
 - Preserve the current VPN sign-in, gateway selection, routing modes, HIP report option, Windows Firewall access controls, SOCKS5 proxy, and diagnostics behavior during this UI rework.
 - The main use case is access from Windows applications such as SSH and database clients; VPN route and DNS behavior must remain explicit.
+- Support two simultaneous VPN sessions in separate windows with independent connection state, recovery, and disconnect controls. The second window routes one explicitly selected host and leaves Windows DNS and the first session's routes unchanged.
+- Provide an optional control that asks the installed Cloudflare WARP client to disconnect itself; do not delete another product's WFP filters or bypass its managed policy.
 - GlobalProtect protocol terms and implementation component names remain where required for compatibility.
 
 ## Brand Commitments

@@ -1,5 +1,5 @@
 use anyhow::{Context, bail};
-use common::constants::GP_SERVICE_WINDOWS_CREDENTIAL_PIPE;
+use common::constants::gp_service_windows_credential_pipe;
 use futures_util::{SinkExt, StreamExt};
 use gpapi::service::{
   event::WsEvent,
@@ -172,8 +172,9 @@ pub(crate) async fn connect(
 }
 
 async fn read_credential() -> anyhow::Result<(NamedPipeClient, SessionCredential)> {
+  let credential_pipe = gp_service_windows_credential_pipe();
   let mut pipe = tokio::net::windows::named_pipe::ClientOptions::new()
-    .open(GP_SERVICE_WINDOWS_CREDENTIAL_PIPE)
+    .open(&credential_pipe)
     .context("Could not open the Windows gpservice credential pipe; start gpservice --windows-brokered first")?;
   let mut header = [0_u8; 2];
   pipe

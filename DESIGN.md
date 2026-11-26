@@ -229,7 +229,7 @@ The form language uses small, practical rounded corners: controls and buttons sh
 
 ### Disclosure Rows
 - **Style:** flat rows separated by thin rules, with a right-side chevron and a minimum 42px summary target.
-- **Behavior:** HIP reporting, Windows Firewall access, SOCKS5, and diagnostics remain available in named expandable sections; callback and gateway prompts remain visible when requested.
+- **Behavior:** HIP reporting, Windows Firewall access, Cloudflare WARP status/disconnect, SOCKS5, and diagnostics remain available in named expandable sections; callback and gateway prompts remain visible when requested. Confirm before asking WARP to disconnect, and never remove WFP filters directly.
 
 ### Route Strip
 - **Character:** the single signature component, translating the route choice into a compact transit line.
@@ -244,6 +244,7 @@ The form language uses small, practical rounded corners: controls and buttons sh
 - **Do** use Public Sans for interface text and tabular numerals for addresses, ports, and diagnostics.
 - **Do** keep a visible text status beside the state dot and retain the visible focus treatment.
 - **Do** place the route strip directly below route mode and explain route and DNS effects before Connect.
+- **Do** give concurrent VPN sessions separate windows titled “VPN 1” and “VPN 2”; each window owns one status, log, retry loop, and Disconnect action. Keep VPN 2 in one-host mode so its routing and DNS scope stays explicit.
 - **Do** keep Connect and Disconnect together at the end of the form, with secondary tools in named disclosure rows.
 
 ### Don't:

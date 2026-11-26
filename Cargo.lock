@@ -1488,6 +1488,7 @@ name = "dodoprotect-ui"
 version = "3.4.0"
 dependencies = [
  "chrono",
+ "common",
  "regex",
  "serde",
  "serde_json",

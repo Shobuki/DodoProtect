@@ -6,6 +6,28 @@ pub const GP_SERVICE_LOCK_FILE: &str = "/var/run/gpservice.lock";
 #[cfg(windows)]
 pub const GP_SERVICE_WINDOWS_CREDENTIAL_PIPE: &str =
   r"\\.\pipe\dodoprotect-gpservice-credential-v1";
+pub const GP_SERVICE_INSTANCE_ID_ENV: &str = "DODOPROTECT_BROKER_INSTANCE_ID";
+
+pub fn gp_service_instance_id() -> Option<String> {
+  let instance_id = std::env::var(GP_SERVICE_INSTANCE_ID_ENV).ok()?;
+  if instance_id.is_empty()
+    || instance_id.len() > 48
+    || !instance_id
+      .bytes()
+      .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+  {
+    return None;
+  }
+  Some(instance_id)
+}
+
+#[cfg(windows)]
+pub fn gp_service_windows_credential_pipe() -> String {
+  match gp_service_instance_id() {
+    Some(instance_id) => format!("{GP_SERVICE_WINDOWS_CREDENTIAL_PIPE}-{instance_id}"),
+    None => GP_SERVICE_WINDOWS_CREDENTIAL_PIPE.to_owned(),
+  }
+}
 #[cfg(target_os = "linux")]
 pub const GP_VPNC_SCRIPT_INSTALLER_BINARY: &str = "/usr/libexec/gpclient/gp-vpnc-script-installer";
 #[cfg(target_os = "linux")]
