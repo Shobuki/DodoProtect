@@ -13,6 +13,7 @@ use openconnect::{NetworkConfiguration, Vpn, VpnBuilder};
 struct HostRouteSession {
   host: Ipv4Addr,
   tunnel_address: Ipv4Addr,
+  netmask: Ipv4Addr,
   interface_index: u32,
   route_added: bool,
   address_configured: bool,
@@ -46,9 +47,6 @@ fn connect_host_route(
   let mut current = session
     .lock()
     .map_err(|_| io::Error::other("Intermediate route state is unavailable"))?;
-  if current.is_some() {
-    return Ok(());
-  }
 
   let interface_index = value(configuration, "TUNIDX")?
     .parse::<u32>()
@@ -82,24 +80,65 @@ fn connect_host_route(
     }
   }
 
-  run_netsh(&[
-    "interface".to_owned(),
-    "ip".to_owned(),
-    "set".to_owned(),
-    "address".to_owned(),
-    interface_index.to_string(),
-    "static".to_owned(),
-    tunnel_address.to_string(),
-    netmask.to_string(),
-    "store=active".to_owned(),
-  ])?;
-
   let route = HostRouteSession {
     host,
     tunnel_address,
+    netmask,
     interface_index,
     route_added: false,
+    address_configured: false,
+  };
+  if let Some(previous) = current.as_ref() {
+    if previous.interface_index != interface_index || previous.host != host {
+      return Err(invalid_configuration(
+        "The intermediate host or Wintun interface changed during rekey; reconnect the VPN session",
+      ));
+    }
+    if previous.tunnel_address == tunnel_address && previous.netmask == netmask {
+      return Ok(());
+    }
+
+    let previous = previous.clone();
+    if previous.route_added {
+      delete_host_route(&previous)?;
+    }
+    if previous.address_configured {
+      if let Err(error) = delete_tunnel_address(&previous) {
+        if previous.route_added {
+          if let Err(restore_error) = add_host_route(&previous) {
+            log::error!("Could not restore intermediate-host route after rekey setup failed: {restore_error}");
+          }
+        }
+        return Err(error);
+      }
+    }
+
+    if let Err(error) = configure_tunnel_address(&route) {
+      restore_previous_route(&previous);
+      return Err(error);
+    }
+    let mut updated = HostRouteSession {
+      address_configured: true,
+      ..route
+    };
+    if let Err(error) = add_host_route(&updated) {
+      restore_previous_route(&previous);
+      return Err(error);
+    }
+    updated.route_added = true;
+    *current = Some(updated);
+    log::info!(
+      "Intermediate-host route rekeyed: updated Wintun address and kept only route {}/32 through interface {}",
+      host,
+      interface_index
+    );
+    return Ok(());
+  }
+
+  configure_tunnel_address(&route)?;
+  let route = HostRouteSession {
     address_configured: true,
+    ..route
   };
   if let Err(error) = add_host_route(&route) {
     if let Err(cleanup_error) = delete_tunnel_address(&route) {
@@ -119,6 +158,32 @@ fn connect_host_route(
   );
   *current = Some(route);
   Ok(())
+}
+
+fn configure_tunnel_address(route: &HostRouteSession) -> io::Result<()> {
+  run_netsh(&[
+    "interface".to_owned(),
+    "ip".to_owned(),
+    "set".to_owned(),
+    "address".to_owned(),
+    route.interface_index.to_string(),
+    "static".to_owned(),
+    route.tunnel_address.to_string(),
+    route.netmask.to_string(),
+    "store=active".to_owned(),
+  ])
+}
+
+fn restore_previous_route(previous: &HostRouteSession) {
+  if let Err(error) = configure_tunnel_address(previous) {
+    log::error!("Could not restore previous Wintun address after rekey setup failed: {error}");
+    return;
+  }
+  if previous.route_added {
+    if let Err(error) = add_host_route(previous) {
+      log::error!("Could not restore previous intermediate-host route after rekey setup failed: {error}");
+    }
+  }
 }
 
 fn disconnect_host_route(session: &Mutex<Option<HostRouteSession>>) -> io::Result<()> {

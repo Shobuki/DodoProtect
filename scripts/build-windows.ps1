@@ -2,7 +2,9 @@
 param(
   [string]$Msys2Root = $(if ($env:MSYS2_ROOT) { $env:MSYS2_ROOT } else { 'C:\msys64' }),
   [ValidateSet('debug', 'release')]
-  [string]$Configuration = 'release'
+  [string]$Configuration = 'release',
+  [ValidatePattern('^windows-[A-Za-z0-9][A-Za-z0-9-]*$')]
+  [string]$StageName = 'windows-dev'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -116,10 +118,10 @@ try {
   }
 
   $targetRoot = [System.IO.Path]::GetFullPath((Join-Path $repoRoot 'target'))
-  $stage = [System.IO.Path]::GetFullPath((Join-Path $targetRoot 'windows-dev'))
+  $stage = [System.IO.Path]::GetFullPath((Join-Path $targetRoot $StageName))
   $stageParent = [System.IO.Path]::GetFullPath((Split-Path -Parent $stage))
   if (-not [string]::Equals($stageParent, $targetRoot, [System.StringComparison]::OrdinalIgnoreCase) -or
-      (Split-Path -Leaf $stage) -ne 'windows-dev') {
+      (Split-Path -Leaf $stage) -ne $StageName) {
     throw "Refusing to clean unexpected Windows package staging path '$stage'."
   }
   if (Test-Path -LiteralPath $stage) {
@@ -286,7 +288,12 @@ try {
   $archiveHandle.Dispose()
 }
 
-$archive = Join-Path $repoRoot "target\dodoprotect-windows-x86_64-$Configuration.zip"
+$archiveName = if ($StageName -eq 'windows-dev') {
+  "dodoprotect-windows-x86_64-$Configuration.zip"
+} else {
+  "dodoprotect-$StageName-$Configuration.zip"
+}
+$archive = Join-Path $repoRoot "target\$archiveName"
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $archive -Force
 
 Write-Host "Windows binaries staged at: $stage"

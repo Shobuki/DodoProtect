@@ -680,21 +680,37 @@ int install_vpn_opts(struct openconnect_info *vpninfo, struct oc_vpn_option *opt
 		}
 	}
 
+#ifdef _WIN32
+	const int can_reconfigure_globalprotect_rekey =
+		vpninfo->proto->proto == PROTO_GPST && vpninfo->configure_tun;
+#else
+	const int can_reconfigure_globalprotect_rekey = 0;
+#endif
 	if (vpninfo->ip_info.addr) {
 		if (!ip_info->addr || strcmp(ip_info->addr, vpninfo->ip_info.addr)) {
-			vpn_progress(vpninfo, PRG_ERR,
-				     _("Reconnect gave different Legacy IP address (%s != %s)\n"),
-				     ip_info->addr, vpninfo->ip_info.addr);
-			/* EPERM means that the retry loop will abort and won't keep trying. */
-			return -EPERM;
+			if (ip_info->addr && can_reconfigure_globalprotect_rekey) {
+				vpn_progress(vpninfo, PRG_INFO,
+					     _("GlobalProtect rekey assigned a new IPv4 tunnel address; reconfiguring the network handler.\n"));
+			} else {
+				vpn_progress(vpninfo, PRG_ERR,
+					     _("Reconnect gave different Legacy IP address (%s != %s)\n"),
+					     ip_info->addr, vpninfo->ip_info.addr);
+				/* EPERM means that the retry loop will abort and won't keep trying. */
+				return -EPERM;
+			}
 		}
 	}
 	if (vpninfo->ip_info.netmask) {
 		if (!ip_info->netmask || strcmp(ip_info->netmask, vpninfo->ip_info.netmask)) {
-			vpn_progress(vpninfo, PRG_ERR,
-				     _("Reconnect gave different Legacy IP netmask (%s != %s)\n"),
-				     ip_info->netmask, vpninfo->ip_info.netmask);
-			return -EPERM;
+			if (ip_info->netmask && can_reconfigure_globalprotect_rekey) {
+				vpn_progress(vpninfo, PRG_INFO,
+					     _("GlobalProtect rekey assigned a new IPv4 tunnel netmask; reconfiguring the network handler.\n"));
+			} else {
+				vpn_progress(vpninfo, PRG_ERR,
+					     _("Reconnect gave different Legacy IP netmask (%s != %s)\n"),
+					     ip_info->netmask, vpninfo->ip_info.netmask);
+				return -EPERM;
+			}
 		}
 	}
 	if (vpninfo->ip_info.addr6) {

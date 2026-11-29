@@ -196,6 +196,7 @@ int esp_mainloop(struct openconnect_info *vpninfo, int *timeout, int readable)
 	struct esp *old_esp = &vpninfo->esp_in[vpninfo->current_esp_in ^ 1];
 	struct pkt *this;
 	int work_done = 0;
+	int fallback_to_https = 0;
 	int ret;
 
 	/* Some servers send us packets that are larger than negotiated
@@ -531,20 +532,50 @@ int esp_mainloop(struct openconnect_info *vpninfo, int *timeout, int readable)
 
 		ret = send(vpninfo->dtls_fd, (void *)&this->esp, len, 0);
 		if (ret < 0) {
+			int socket_error;
+			int retryable;
+			/* Winsock keeps socket errors separately from C errno. */
+#ifdef _WIN32
+			socket_error = WSAGetLastError();
+			retryable = socket_error == WSAENOBUFS ||
+				socket_error == WSAEWOULDBLOCK;
+#else
+			socket_error = errno;
+			retryable = socket_error == ENOBUFS ||
+				socket_error == EAGAIN || socket_error == EWOULDBLOCK;
+#endif
 			/* Not that this is likely to happen with UDP, but... */
-			if (errno == ENOBUFS || errno == EAGAIN || errno == EWOULDBLOCK) {
+			if (retryable) {
 				vpninfo->deflate_pkt = this;
 				this->len = len;
+				/* Requeue the datagram if the socket is temporarily busy. */
+#ifdef _WIN32
+				char *error_string = openconnect__win32_strerror(socket_error);
 				vpn_progress(vpninfo, PRG_DEBUG,
 					     _("Requeueing failed ESP send: %s\n"),
-					     strerror(errno));
+				     error_string);
+				free(error_string);
+#else
+				vpn_progress(vpninfo, PRG_DEBUG,
+					     _("Requeueing failed ESP send: %s\n"),
+				     strerror(socket_error));
+#endif
 				monitor_write_fd(vpninfo, dtls);
 				return work_done;
 			} else {
-				/* A real error in sending. Fall back to TCP? */
+				/* A real error in sending. */
+				fallback_to_https = vpninfo->proto->proto == PROTO_GPST;
+#ifdef _WIN32
+				char *error_string = openconnect__win32_strerror(socket_error);
 				vpn_progress(vpninfo, PRG_ERR,
-					_("Failed to send ESP packet: %s\n"),
-					strerror(errno));
+				     _("Failed to send ESP packet: %s\n"),
+				     error_string);
+				free(error_string);
+#else
+				vpn_progress(vpninfo, PRG_ERR,
+				     _("Failed to send ESP packet: %s\n"),
+				     strerror(socket_error));
+#endif
 			}
 		} else {
 			vpninfo->dtls_times.last_tx = time(NULL);
@@ -558,6 +589,12 @@ int esp_mainloop(struct openconnect_info *vpninfo, int *timeout, int readable)
 		}
 		free_pkt(vpninfo, this);
 		work_done = 1;
+		if (fallback_to_https) {
+			vpn_progress(vpninfo, PRG_ERR,
+			     _("ESP send failed; falling back to the HTTPS tunnel.\n"));
+			vpninfo->proto->udp_close(vpninfo);
+			return work_done;
+		}
 	}
 
 	return work_done;
