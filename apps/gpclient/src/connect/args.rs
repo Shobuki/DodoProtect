@@ -50,6 +50,13 @@ pub(crate) struct ConnectArgs {
   )]
   pub(super) auto_gateway: bool,
 
+  #[arg(
+    long,
+    conflicts_with_all = ["gateway", "auto_gateway"],
+    help = "Refresh the portal gateway list and prompt for a gateway, even when a cached session is available"
+  )]
+  pub(super) choose_gateway: bool,
+
   #[cfg(windows)]
   #[arg(
     long,

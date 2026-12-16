@@ -17,6 +17,8 @@ mod disconnect;
 mod hip;
 #[cfg(not(windows))]
 mod launch_gui;
+#[cfg(not(windows))]
+mod profiles;
 mod session;
 #[cfg(windows)]
 mod windows_service;

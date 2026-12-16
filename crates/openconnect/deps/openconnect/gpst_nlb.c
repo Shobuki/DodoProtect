@@ -983,28 +983,100 @@ int gpst_nlb_apply_routes(struct openconnect_info *vpninfo)
 	return gp_nlb_add_private_route(vpninfo, nlb->inner_gw_ip6, 128);
 }
 
+static int gp_nlb_has_private_route(struct openconnect_info *vpninfo,
+				    const char *ip, int prefix)
+{
+	char route[80];
+
+	if (!ip)
+		return 1;
+	if (snprintf(route, sizeof(route), "%s/%d", ip, prefix) >= (int)sizeof(route))
+		return 1;
+	return gp_nlb_route_list_contains(vpninfo->ip_info.split_includes, route);
+}
+
+/*
+ * The NLB tunnel-control exchange supplies the authoritative client virtual
+ * address and private gateway after ssl_reconnect() has already configured the
+ * interface. When those values change, Windows keeps the stale Wintun address
+ * and the gateway drops user traffic, even though ESP keepalives (built from
+ * the updated in-memory address) still succeed. Re-run the network handler so
+ * the operating system matches the tunnel identity.
+ */
+static void gpst_nlb_reapply_network_config(struct openconnect_info *vpninfo,
+					    const char *old_addr,
+					    const char *old_addr6,
+					    int gateway_route_added)
+{
+	int address_changed;
+	int ret;
+
+	if (!tun_is_up(vpninfo))
+		return;
+
+	address_changed =
+		(!!old_addr != !!vpninfo->ip_info.addr) ||
+		(old_addr && vpninfo->ip_info.addr &&
+		 strcmp(old_addr, vpninfo->ip_info.addr)) ||
+		(!!old_addr6 != !!vpninfo->ip_info.addr6) ||
+		(old_addr6 && vpninfo->ip_info.addr6 &&
+		 strcmp(old_addr6, vpninfo->ip_info.addr6));
+	if (!address_changed && !gateway_route_added)
+		return;
+
+	vpn_progress(vpninfo, PRG_INFO,
+		     _("NLB tunnel-control changed the tunnel configuration; reapplying the network handler.\n"));
+	ret = script_config_tun(vpninfo, "reconnect");
+	if (ret) {
+		vpn_progress(vpninfo, PRG_ERR,
+			     _("Network configuration callback failed after NLB tunnel-control: %d\n"), ret);
+		return;
+	}
+	if (vpninfo->reconnected)
+		vpninfo->reconnected(vpninfo->cbdata);
+}
+
 int gpst_nlb_apply_tunnel_config(struct openconnect_info *vpninfo)
 {
 	struct gp_nlb_config *nlb = &vpninfo->gp_nlb;
+	char *old_addr = NULL;
+	char *old_addr6 = NULL;
+	int gateway_route_added = 0;
 	int ret;
 
 	if (!nlb->enabled)
 		return 0;
 
+	if (tun_is_up(vpninfo)) {
+		old_addr = vpninfo->ip_info.addr ? strdup(vpninfo->ip_info.addr) : NULL;
+		old_addr6 = vpninfo->ip_info.addr6 ? strdup(vpninfo->ip_info.addr6) : NULL;
+		gateway_route_added =
+			!gp_nlb_has_private_route(vpninfo, nlb->inner_gw_ip, 32) ||
+			!gp_nlb_has_private_route(vpninfo, nlb->inner_gw_ip6, 128);
+	}
+
 	if (vpninfo->ip_info.addr && nlb->tunnel_vip) {
 		ret = gp_nlb_replace_ip_option(vpninfo, "ipaddr", nlb->tunnel_vip,
 					       &vpninfo->ip_info.addr);
 		if (ret < 0)
-			return ret;
+			goto out;
 	}
 	if (vpninfo->ip_info.addr6 && nlb->tunnel_vip6) {
 		ret = gp_nlb_replace_ip_option(vpninfo, "ipaddr6", nlb->tunnel_vip6,
 					       &vpninfo->ip_info.addr6);
 		if (ret < 0)
-			return ret;
+			goto out;
 	}
 	gpst_nlb_update_esp_magic(vpninfo);
-	return gpst_nlb_apply_routes(vpninfo);
+	ret = gpst_nlb_apply_routes(vpninfo);
+	if (ret < 0)
+		goto out;
+	gpst_nlb_reapply_network_config(vpninfo, old_addr, old_addr6,
+					gateway_route_added);
+out:
+	free(old_addr);
+	free(old_addr6);
+	return ret;
 }
 
 int gpst_nlb_handle_ssl_connect_response(struct openconnect_info *vpninfo,

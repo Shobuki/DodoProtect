@@ -58,6 +58,31 @@ sudo gpclient disconnect
 
 Run `gpclient --help` or `gpclient <command> --help` to view all available commands and options.
 
+#### Saved profiles on Linux and Alpine
+
+The Linux CLI can save multiple portal profiles and reuse each profile's portal cookie cache. The password is not saved. Add and connect profiles using the same user context; on Alpine, use `sudo` consistently because VPN route setup requires elevated privileges:
+
+```bash
+# Add a profile; gateway selection prompts after portal sign-in
+sudo gpclient profile add work vpn.example.com --username alice
+
+# Connect; choose a saved profile if the name is omitted
+sudo gpclient profile connect work
+sudo gpclient profile connect
+
+# Use a fixed gateway or portal priority instead of prompting
+sudo gpclient profile add work-id vpn.example.com --username alice --gateway gateway.example.com
+sudo gpclient profile add work-auto vpn.example.com --username alice --auto-gateway
+
+# List or remove profiles
+sudo gpclient profile list
+sudo gpclient profile remove work
+```
+
+Profile data is stored under the current user's configuration directory with private file permissions. Each profile has a separate cached authentication cookie; it may avoid browser sign-in while the portal session remains valid. The cookie is sensitive session data, not a password. `profile connect` uses manual browser sign-in, suitable for headless Alpine systems. The default gateway setting asks you to choose from the gateways returned by the portal each time; `--gateway` pins a gateway and `--auto-gateway` tries the portal's priority order.
+
+Add `--hip` when creating a profile only if the VPN administrator or portal requires a device posture report.
+
 ### Graphical User Interface
 
 The complete macOS/Linux desktop interface is not included in this repository. The experimental Windows UI build and usage instructions are in [the Windows build guide](docs/windows-build.md).

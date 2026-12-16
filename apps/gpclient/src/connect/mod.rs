@@ -262,7 +262,11 @@ impl<'a> ConnectHandler<'a> {
       return self.connect_gateway_with_prelogin(server, server, false, None).await;
     }
 
-    if !self.args.cookie_on_stdin {
+    if !self.args.cookie_on_stdin
+      && !self.args.choose_gateway
+      && !self.args.auto_gateway
+      && self.args.gateway.is_none()
+    {
       if let Some(result) = self.try_cached_cookie(server).await {
         return result;
       }

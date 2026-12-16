@@ -88,6 +88,7 @@ pub(super) async fn run(
       )
     }),
     report_submitted: Arc::new(move |_, xml| {
+      log::info!("HIP report accepted by gateway ({} bytes)", xml.len());
       if let Some(session_id) = session_id {
         if let Err(error) = registry.store_successful_hip_report(session_id, xml) {
           warn!("Could not retain submitted HIP report: {error}");

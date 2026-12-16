@@ -822,6 +822,7 @@ fn emit_service_line(
     );
   }
   diagnostics.output_line("gpservice", stream, &line);
+  record_service_diagnostic_line(app, diagnostics, &line);
   let _ = app.emit(
     "gpclient-output",
     OutputEvent {
@@ -829,6 +830,51 @@ fn emit_service_line(
       line: diagnostics.redact_line(&line),
     },
   );
+}
+
+fn record_service_diagnostic_line(app: &AppHandle, diagnostics: &Diagnostics, line: &str) {
+  if let Some((_, phase)) = line.split_once("VPN tunnel phase: ") {
+    let phase = phase.trim();
+    diagnostics.record(
+      "vpn",
+      "tunnel_phase_changed",
+      serde_json::json!({ "phase": phase }),
+    );
+    match phase {
+      "reconnecting" => emit_status(app, diagnostics, "reconnecting"),
+      "reconnected" => emit_status(app, diagnostics, "connected"),
+      "establishing" => emit_status(app, diagnostics, "connecting"),
+      _ => {}
+    }
+  }
+  if let Some(dns) = line.strip_prefix("VPN DNS: ") {
+    diagnostics.record(
+      "network",
+      "vpn_dns_negotiated",
+      serde_json::json!({ "servers": dns }),
+    );
+  } else if let Some(suffix) = line.strip_prefix("VPN search domains: ") {
+    diagnostics.record(
+      "network",
+      "vpn_dns_search_domains_negotiated",
+      serde_json::json!({ "domains": suffix }),
+    );
+  } else if let Some(summary) = line
+    .strip_prefix("Configured ")
+    .filter(|value| value.contains(" DNS servers:"))
+  {
+    diagnostics.record(
+      "network",
+      "vpn_dns_apply_reported",
+      serde_json::json!({ "summary": summary }),
+    );
+  } else if line.contains("DNS") && (line.contains("returned error") || line.contains("non-zero exit status")) {
+    diagnostics.record(
+      "network",
+      "vpn_dns_apply_failed",
+      serde_json::json!({ "message": diagnostics.redact_line(line) }),
+    );
+  }
 }
 
 fn is_windows_socket_block_line(line: &str) -> bool {

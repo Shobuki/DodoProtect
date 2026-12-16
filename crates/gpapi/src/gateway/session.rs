@@ -155,7 +155,7 @@ fn parse_extend_session_status(root: &Element, response: &str) -> anyhow::Result
   match root.attr("status") {
     Some(status) => Ok(status.to_string()),
     None => {
-      warn!("Malformed extend-session response body: {}", response.trim());
+      warn!("Malformed extend-session response body ({} bytes)", response.len());
       bail!("Malformed extend session response")
     }
   }

@@ -300,6 +300,7 @@ fn prepare_tunnel(input: TunnelInput, cancellation: &CancellationToken) -> anyho
   if let Some(session_id) = input.session_id {
     let registry = input.registry;
     vpn.set_hip_report_callback(move |xml| {
+      log::info!("HIP report accepted by gateway ({} bytes)", xml.len());
       if let Err(error) = registry.store_successful_hip_report(session_id, xml) {
         warn!("Could not retain submitted HIP report: {error}");
       }

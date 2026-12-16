@@ -147,6 +147,13 @@ pub async fn prelogin(portal: &str, gp_params: &GpParams, options: PreloginOptio
   let mut attempt = 0;
   let res = loop {
     attempt += 1;
+    info!(
+      "{} prelogin request started: host={}, attempt={}/{}",
+      prelogin_type,
+      server_url.host_str().unwrap_or("unknown"),
+      attempt,
+      MAX_PRELOGIN_CONNECT_ATTEMPTS
+    );
 
     // Each retry gets a new HTTP client and connection pool so a failed or
     // half-open portal socket cannot be reused by the next attempt.
@@ -163,7 +170,15 @@ pub async fn prelogin(portal: &str, gp_params: &GpParams, options: PreloginOptio
     }
 
     match request.send().await {
-      Ok(response) => break Ok(response),
+      Ok(response) => {
+        info!(
+          "{} prelogin response received: host={}, status={}",
+          prelogin_type,
+          server_url.host_str().unwrap_or("unknown"),
+          response.status()
+        );
+        break Ok(response);
+      }
       Err(error)
         if (error.is_connect() || error.is_timeout()) && attempt < MAX_PRELOGIN_CONNECT_ATTEMPTS =>
       {
@@ -200,10 +215,10 @@ pub async fn prelogin(portal: &str, gp_params: &GpParams, options: PreloginOptio
     Err(anyhow!(PortalError::PreloginError(err.reason)))
   })?;
 
-  debug!("Prelogin response XML: {}", res_xml);
+  debug!("Prelogin response received: {} bytes", res_xml.len());
 
   let prelogin = parse_prelogin_response(&res_xml, is_gateway).map_err(|err| {
-    warn!("Parse response error, response: {}", res_xml);
+    warn!("Could not parse prelogin response ({} bytes): {err}", res_xml.len());
     PortalError::PreloginError(err.to_string())
   })?;
 

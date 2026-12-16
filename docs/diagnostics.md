@@ -82,6 +82,19 @@ output separately after reviewing it. For GUI issues, use the app's built-in
 option to open or export logs, if available. Avoid posting full verbose logs
 unless requested, as authentication output can contain sensitive data.
 
+### Windows DodoProtect connection logs
+
+The Windows app writes one JSON Lines file per app session under
+`%LOCALAPPDATA%\DodoProtect\logs`. Each line is a JSON record with a UTC
+timestamp, source, event, and details. The file includes DodoProtect events and
+captured `gpclient`/`gpservice` output. Connection records include tunnel phase
+changes, transport changes, negotiated VPN DNS/search domains, DNS setup
+results, portal request outcomes, and whether a HIP report was accepted by the
+gateway. HIP contents and credentials are not logged. Portal hostnames, VPN
+addresses, DNS servers, and internal search domains can identify an
+organization; review the file before sharing it. Open the log folder from the
+Windows app's diagnostics controls.
+
 Include your installation method and the exact command or GUI steps that fail.
 Replace private portal names with `<portal>` and omit credentials. If you cannot
 run the collector, provide the app version, OS, and relevant desktop,

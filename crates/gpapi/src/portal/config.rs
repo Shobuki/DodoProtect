@@ -194,6 +194,7 @@ pub async fn retrieve_config(
 
   info!("Retrieve the portal config, user_agent: {}", gp_params.user_agent());
   info!("Portal config request params: {}", redact_form_params(&body_pairs));
+  info!("Portal config request started: host={}", server_url.host_str().unwrap_or("unknown"));
 
   let res_xml = tokio::select! {
     biased;
@@ -206,6 +207,7 @@ pub async fn retrieve_config(
           None => anyhow::anyhow!(PortalError::NetworkError(e)),
         }
       })?;
+      info!("Portal config response received: status={}", res.status());
 
       parse_gp_response(res).await.or_else(|err| {
         if let Some(tls) = ServerTlsError::from_request(&server_url, &err, gp_params.has_client_identity()) {

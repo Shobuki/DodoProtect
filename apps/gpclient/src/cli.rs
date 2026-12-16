@@ -13,6 +13,8 @@ use log::info;
 use sysinfo::{Pid, System};
 use tokio::fs;
 
+#[cfg(not(windows))]
+use crate::profiles::ProfileCommand;
 use crate::{
   GP_CLIENT_LOCK_FILE,
   connect::{ConnectArgs, ConnectHandler},
@@ -50,6 +52,9 @@ enum CliCommand {
   Hip(HipArgs),
   #[command(about = "Collect system diagnostics for a bug report without connecting to a VPN")]
   Diagnostics(DiagnosticsArgs),
+  #[cfg(not(windows))]
+  #[command(subcommand, about = "Save and manage connection profiles")]
+  Profile(ProfileCommand),
   #[command(hide = true)]
   DetectInternalHost {
     #[arg(long)]
@@ -131,6 +136,8 @@ impl Cli {
   fn can_run_alongside_client(&self) -> bool {
     match &self.command {
       CliCommand::Connect(_) => false,
+      #[cfg(not(windows))]
+      CliCommand::Profile(ProfileCommand::Connect(_)) => false,
       CliCommand::LaunchGui(args) => args.is_auth_callback(),
       _ => true,
     }
@@ -219,6 +226,8 @@ impl Cli {
       CliCommand::LaunchGui(args) => LaunchGuiHandler::new(args).handle().await,
       CliCommand::Hip(args) => HipHandler::new(args).handle().await,
       CliCommand::Diagnostics(_) => unreachable!("diagnostics is dispatched before VPN setup"),
+      #[cfg(not(windows))]
+      CliCommand::Profile(command) => crate::profiles::run(command).await,
       CliCommand::DetectInternalHost { address, hostname } => {
         let internal = gpapi::session::desktop::network::native::detect_in_helper(*address, hostname)?;
         println!("{}", serde_json::to_string(&internal)?);

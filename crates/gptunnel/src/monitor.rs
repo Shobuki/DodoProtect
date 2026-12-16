@@ -23,6 +23,11 @@ use crate::configuration::{log_configuration, normalize};
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(4);
+/// How long the active data path may stay unavailable before the observation
+/// reports a reconnect. A normal rekey restores the transport within seconds,
+/// so this only catches a tunnel that stopped carrying traffic.
+const TRANSPORT_LOSS_GRACE: Duration = Duration::from_secs(15);
+const HEALTH_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug)]
 pub struct TunnelUpdate {
@@ -55,6 +60,8 @@ struct Observation {
   statistics_state: TunnelStatisticsState,
   finished: bool,
   request_failed: bool,
+  transport_lost_since: Option<Instant>,
+  transport_loss_reported: bool,
 }
 
 impl Observation {
@@ -81,6 +88,8 @@ impl Observation {
       statistics_state: TunnelStatisticsState::Disabled,
       finished: false,
       request_failed: false,
+      transport_lost_since: None,
+      transport_loss_reported: false,
     }
   }
 
@@ -173,6 +182,8 @@ impl Observation {
     self.pending = None;
     self.state.phase = TunnelPhase::Ended;
     self.state.transport = TunnelTransport::Unavailable;
+    self.transport_lost_since = None;
+    self.transport_loss_reported = false;
     self.state_changed();
   }
 
@@ -200,20 +211,28 @@ impl Observation {
       }
       Event::Established => {
         self.started.get_or_insert(now);
+        self.transport_lost_since = None;
+        self.transport_loss_reported = false;
         if self.state.phase != TunnelPhase::Connected {
           self.state.phase = TunnelPhase::Connected;
           self.state_changed();
+          info!("VPN tunnel phase: connected");
         }
         (false, false)
       }
       Event::Reconnected => {
+        self.transport_lost_since = None;
+        self.transport_loss_reported = false;
         if self.started.is_some() && self.state.phase != TunnelPhase::Connected {
           self.state.phase = TunnelPhase::Connected;
           self.state_changed();
+          info!("VPN tunnel phase: reconnected");
         }
         (false, false)
       }
       Event::Reconnecting => {
+        self.transport_lost_since = None;
+        self.transport_loss_reported = false;
         let phase = if self.started.is_some() {
           TunnelPhase::Reconnecting
         } else {
@@ -222,6 +241,12 @@ impl Observation {
         if self.state.phase != phase {
           self.state.phase = phase;
           self.state_changed();
+          let name = if phase == TunnelPhase::Reconnecting {
+            "reconnecting"
+          } else {
+            "establishing"
+          };
+          info!("VPN tunnel phase: {name}");
         }
         (false, false)
       }
@@ -236,6 +261,18 @@ impl Observation {
           return (false, false);
         }
         self.state.transport = transport;
+        if transport.is_active() {
+          self.transport_lost_since = None;
+          if self.transport_loss_reported {
+            self.transport_loss_reported = false;
+            if self.state.phase == TunnelPhase::Reconnecting {
+              self.state.phase = TunnelPhase::Connected;
+              info!("VPN tunnel phase: reconnected");
+            }
+          }
+        } else if transport == TunnelTransport::Unavailable && self.state.phase == TunnelPhase::Connected {
+          self.transport_lost_since.get_or_insert(now);
+        }
         self.state_changed();
         (false, true)
       }
@@ -245,9 +282,30 @@ impl Observation {
       }
       Event::Ended => {
         self.finish(now);
+        info!("VPN tunnel phase: ended");
         (false, false)
       }
     }
+  }
+
+  /// Report a stalled data path as a reconnect instead of leaving an idle but
+  /// dead tunnel marked connected. Native dead-peer detection covers the ESP
+  /// session; this covers transports that stay silently unavailable.
+  fn check_health(&mut self, now: Instant) -> bool {
+    if self.finished || self.transport_loss_reported || self.state.phase != TunnelPhase::Connected {
+      return false;
+    }
+    let Some(since) = self.transport_lost_since else {
+      return false;
+    };
+    if now.saturating_duration_since(since) < TRANSPORT_LOSS_GRACE {
+      return false;
+    }
+    self.state.phase = TunnelPhase::Reconnecting;
+    self.transport_loss_reported = true;
+    self.state_changed();
+    info!("VPN tunnel phase: reconnecting");
+    true
   }
 
   fn receive_statistics(&mut self, statistics: Statistics, now: Instant) {
@@ -289,6 +347,7 @@ pub struct TunnelMonitor {
   updates: watch::Sender<TunnelUpdate>,
   wake: Arc<Notify>,
   worker: Mutex<Option<JoinHandle<()>>>,
+  health: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl TunnelMonitor {
@@ -307,6 +366,7 @@ impl TunnelMonitor {
       updates,
       wake: Arc::new(Notify::new()),
       worker: Mutex::new(None),
+      health: Mutex::new(None),
     });
     let observer = Arc::downgrade(&monitor);
     monitor.vpn.set_tunnel_observer(move |event| {
@@ -317,6 +377,8 @@ impl TunnelMonitor {
     });
     let worker = tokio::spawn(sample(Arc::downgrade(&monitor), monitor.wake.clone()));
     *monitor.worker.lock().unwrap() = Some(worker);
+    let health = tokio::spawn(watch_health(Arc::downgrade(&monitor)));
+    *monitor.health.lock().unwrap() = Some(health);
     monitor
   }
 
@@ -356,6 +418,17 @@ impl TunnelMonitor {
     let worker = self.worker.lock().unwrap().take();
     if let Some(worker) = worker {
       let _ = worker.await;
+    }
+    let health = self.health.lock().unwrap().take();
+    if let Some(health) = health {
+      health.abort();
+    }
+  }
+
+  fn check_health(&self) {
+    let mut observation = self.observation.lock().unwrap();
+    if observation.check_health(Instant::now()) {
+      self.publish(&observation);
     }
   }
 
@@ -435,6 +508,9 @@ impl Drop for TunnelMonitor {
     if let Some(worker) = self.worker.get_mut().unwrap().take() {
       worker.abort();
     }
+    if let Some(health) = self.health.get_mut().unwrap().take() {
+      health.abort();
+    }
   }
 }
 
@@ -460,6 +536,16 @@ async fn sample(monitor: Weak<TunnelMonitor>, wake: Arc<Notify>) {
   }
 }
 
+async fn watch_health(monitor: Weak<TunnelMonitor>) {
+  loop {
+    tokio::time::sleep(HEALTH_INTERVAL).await;
+    let Some(monitor) = monitor.upgrade() else {
+      return;
+    };
+    monitor.check_health();
+  }
+}
+
 fn millis(duration: Duration) -> u64 {
   duration.as_millis().min(u64::MAX as u128) as u64
 }
@@ -473,6 +559,32 @@ mod tests {
     observation.apply(Event::Established, now);
     observation.apply(Event::Transport(Transport::IpsecEsp), now);
     observation
+  }
+
+  #[test]
+  fn unavailable_transport_reports_reconnecting_after_grace_and_recovers() {
+    let now = Instant::now();
+    let mut observation = connected(now);
+    observation.apply(Event::Transport(Transport::Unavailable), now);
+    assert_eq!(observation.state.phase, TunnelPhase::Connected);
+    assert!(!observation.check_health(now + Duration::from_secs(14)));
+    assert!(observation.check_health(now + TRANSPORT_LOSS_GRACE));
+    assert_eq!(observation.state.phase, TunnelPhase::Reconnecting);
+    assert!(!observation.check_health(now + TRANSPORT_LOSS_GRACE + Duration::from_secs(5)));
+    observation.apply(
+      Event::Transport(Transport::IpsecEsp),
+      now + TRANSPORT_LOSS_GRACE + Duration::from_secs(10),
+    );
+    assert_eq!(observation.state.phase, TunnelPhase::Connected);
+  }
+
+  #[test]
+  fn unavailable_transport_before_connection_does_not_report_reconnecting() {
+    let now = Instant::now();
+    let mut observation = Observation::new();
+    observation.apply(Event::Transport(Transport::Unavailable), now);
+    assert!(!observation.check_health(now + TRANSPORT_LOSS_GRACE * 2));
+    assert_eq!(observation.state.phase, TunnelPhase::Establishing);
   }
 
   fn request(observation: &mut Observation, now: Instant) {
