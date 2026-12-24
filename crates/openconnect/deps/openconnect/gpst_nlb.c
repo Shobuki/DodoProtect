@@ -1021,16 +1021,18 @@ static void gpst_nlb_reapply_network_config(struct openconnect_info *vpninfo,
 		(!!old_addr6 != !!vpninfo->ip_info.addr6) ||
 		(old_addr6 && vpninfo->ip_info.addr6 &&
 		 strcmp(old_addr6, vpninfo->ip_info.addr6));
-	if (!address_changed && !gateway_route_added)
-		return;
-
-	vpn_progress(vpninfo, PRG_INFO,
-		     _("NLB tunnel-control changed the tunnel configuration; reapplying the network handler.\n"));
-	ret = script_config_tun(vpninfo, "reconnect");
-	if (ret) {
-		vpn_progress(vpninfo, PRG_ERR,
-			     _("Network configuration callback failed after NLB tunnel-control: %d\n"), ret);
-		return;
+	if (address_changed || gateway_route_added) {
+		vpn_progress(vpninfo, PRG_INFO,
+			     _("NLB tunnel-control changed the tunnel configuration; reapplying the network handler.\n"));
+#ifdef _WIN32
+		refresh_windows_script_env(vpninfo);
+#endif
+		ret = script_config_tun(vpninfo, "reconnect");
+		if (ret) {
+			vpn_progress(vpninfo, PRG_ERR,
+				     _("Network configuration callback failed after NLB tunnel-control: %d\n"), ret);
+			return;
+		}
 	}
 	if (vpninfo->reconnected)
 		vpninfo->reconnected(vpninfo->cbdata);

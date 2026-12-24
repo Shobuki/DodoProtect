@@ -259,6 +259,47 @@ impl WsServerContext {
     ServiceResult::TunnelStatisticsSnapshot(if enabled { snapshot } else { snapshot.disabled() })
   }
 
+  pub async fn set_tunnel_hosts(
+    &self,
+    control: &ConnectionControl,
+    session_id: Uuid,
+    generation: u64,
+    hosts: Vec<String>,
+  ) -> gpapi::service::transport::ServiceResult {
+    use gpapi::service::transport::{ServiceErrorCode, ServiceResult};
+    let routes = {
+      let state = self.state.lock().await;
+      if !control.is_committed()
+        || control.is_closed()
+        || !state.connections.contains_key(&control.connection_id())
+        || !self.registry.is_current(session_id, generation)
+      {
+        return ServiceResult::rejected(
+          ServiceErrorCode::InvalidRequest,
+          "Service attachment is no longer active",
+        );
+      }
+      state.tunnel.host_routes.clone()
+    };
+    let Some(routes) = routes else {
+      return ServiceResult::rejected(
+        ServiceErrorCode::InvalidRequest,
+        "This VPN session does not have an active Windows routing controller",
+      );
+    };
+    let applied = match crate::vpn_script::parse_hosts(&hosts) {
+      Ok(hosts) => match tokio::task::spawn_blocking(move || routes.set_hosts(hosts)).await {
+        Ok(Ok(hosts)) => hosts.into_iter().map(|host| host.to_string()).collect::<Vec<_>>(),
+        Ok(Err(error)) => {
+          return ServiceResult::rejected(ServiceErrorCode::Internal, format!("Could not update host routes: {error}"));
+        }
+        Err(error) => return ServiceResult::rejected(ServiceErrorCode::Internal, format!("Host route update failed: {error}")),
+      },
+      Err(error) => return ServiceResult::rejected(ServiceErrorCode::InvalidRequest, error.to_string()),
+    };
+    ServiceResult::TunnelHosts { hosts: applied }
+  }
+
   async fn bind_tunnel(&self, binding: crate::vpn_task::TunnelBinding) {
     let mut state = self.state.lock().await;
     if let Some(previous) = &state.tunnel.monitor {
@@ -504,6 +545,7 @@ mod tests {
         attempt: 1,
         monitor: Some(monitor.clone()),
         non_tunnel: false,
+        host_routes: None,
       })
       .await;
     let revision = context.state.lock().await.revision;

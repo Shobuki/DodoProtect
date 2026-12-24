@@ -43,6 +43,7 @@ pub enum ServerMessage {
 #[serde(tag = "type", content = "data", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ServiceResult {
   TunnelStatisticsSnapshot(crate::session::desktop::tunnel::TunnelStatisticsSnapshot),
+  TunnelHosts { hosts: Vec<String> },
   Accepted,
   StoredHipReport {
     report_id: String,

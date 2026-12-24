@@ -63,7 +63,7 @@ pub struct ConnectArgs {
   #[serde(default)]
   interface: Option<String>,
   #[serde(default)]
-  windows_intermediate_host: Option<String>,
+  windows_intermediate_hosts: Vec<String>,
   vpnc_script: Option<String>,
   host_identity: Option<HostIdentity>,
   ignore_tls_errors: bool,
@@ -104,15 +104,15 @@ impl ConnectArgs {
     self.interface.clone()
   }
 
-  pub fn windows_intermediate_host(&self) -> Option<String> {
-    self.windows_intermediate_host.clone()
+  pub fn windows_intermediate_hosts(&self) -> &[String] {
+    &self.windows_intermediate_hosts
   }
 
   fn new() -> Self {
     Self {
       packet_delivery: Default::default(),
       interface: None,
-      windows_intermediate_host: None,
+      windows_intermediate_hosts: Vec::new(),
       vpnc_script: None,
       host_identity: None,
       ignore_tls_errors: false,
@@ -247,7 +247,7 @@ impl ConnectArgs {
 impl fmt::Debug for ConnectArgs {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("ConnectArgs")
-      .field("windows_intermediate_host", &self.windows_intermediate_host)
+      .field("windows_intermediate_hosts", &self.windows_intermediate_hosts)
       .field("vpnc_script", &self.vpnc_script)
       .field(
         "client_auth_path",
@@ -311,8 +311,8 @@ impl ConnectRequest {
     self
   }
 
-  pub fn with_windows_intermediate_host<T: Into<Option<String>>>(mut self, host: T) -> Self {
-    self.args.windows_intermediate_host = host.into();
+  pub fn with_windows_intermediate_hosts(mut self, hosts: Vec<String>) -> Self {
+    self.args.windows_intermediate_hosts = hosts;
     self
   }
 
@@ -449,6 +449,7 @@ pub struct UpdateLogLevelRequest(pub String);
 #[derive(Debug, Deserialize, Serialize)]
 pub enum WsRequest {
   SetTunnelStatisticsEnabled { enabled: bool },
+  SetTunnelHosts { hosts: Vec<String> },
   Connect(Box<ConnectRequest>),
   Disconnect(DisconnectRequest),
   StopNonTunnelAttachment { connection_id: uuid::Uuid },

@@ -37,6 +37,7 @@ struct TunnelInput {
 struct PreparedTunnel {
   vpn: Arc<Vpn>,
   script_tun: Option<super::script_tun::PreparedScriptTun>,
+  host_routes: Option<Arc<crate::vpn_script::HostRoutes>>,
 }
 
 /// The accepted attempt owns cleanup through fallible setup. Non-tunnel workers
@@ -246,11 +247,11 @@ fn prepare_tunnel(input: TunnelInput, cancellation: &CancellationToken) -> anyho
   );
   let member = &input.request.plan().members()[0];
   let identity_files = &input.resources.identity_files;
-  let (builder, script_tun) = match args.packet_delivery() {
-    gpapi::script_tun::PacketDelivery::System => (
-      crate::vpn_script::builder(member.gateway.server(), member.authentication.cookie(), args)?,
-      None,
-    ),
+  let (builder, script_tun, host_routes) = match args.packet_delivery() {
+    gpapi::script_tun::PacketDelivery::System => {
+      let network = crate::vpn_script::builder(member.gateway.server(), member.authentication.cookie(), args)?;
+      (network.builder, None, network.host_routes)
+    }
     gpapi::script_tun::PacketDelivery::ScriptTun(request) => {
       ensure!(input.session_id.is_some(), "Script-tun requires a desktop session");
       let (builder, script_tun) = super::script_tun::builder(
@@ -259,7 +260,7 @@ fn prepare_tunnel(input: TunnelInput, cancellation: &CancellationToken) -> anyho
         request,
         input.desktop_uid.context("Desktop identity is unavailable")?,
       )?;
-      (builder, Some(script_tun))
+      (builder, Some(script_tun), None)
     }
   };
   let vpn = Arc::new(
@@ -306,7 +307,11 @@ fn prepare_tunnel(input: TunnelInput, cancellation: &CancellationToken) -> anyho
       }
     });
   }
-  Ok(PreparedTunnel { vpn, script_tun })
+  Ok(PreparedTunnel {
+    vpn,
+    script_tun,
+    host_routes,
+  })
 }
 
 async fn run_tunnel(
@@ -326,6 +331,7 @@ async fn run_tunnel(
     .send(LifecycleEvent::TunnelMonitor {
       attempt,
       monitor: monitor.clone(),
+      host_routes: prepared.host_routes.clone(),
     })
     .await
     .is_err()

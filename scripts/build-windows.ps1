@@ -73,9 +73,24 @@ foreach ($module in $pkgModules) {
 }
 
 Write-Host 'Installing Rust Windows targets if needed...'
-rustup target add x86_64-pc-windows-msvc x86_64-pc-windows-gnu
-if ($LASTEXITCODE -ne 0) {
-  throw 'rustup could not install the Windows targets.'
+$rustupCommand = Get-Command 'rustup.exe' -ErrorAction SilentlyContinue
+if ($rustupCommand) {
+  & $rustupCommand.Source target add x86_64-pc-windows-msvc x86_64-pc-windows-gnu
+  if ($LASTEXITCODE -ne 0) {
+    throw 'rustup could not install the Windows targets.'
+  }
+} else {
+  $rustcCommand = Get-Command 'rustc.exe' -ErrorAction SilentlyContinue
+  if (-not $rustcCommand) {
+    throw 'Rust is not available on PATH. Install rustup or add a Rust toolchain to PATH.'
+  }
+  foreach ($target in @('x86_64-pc-windows-msvc', 'x86_64-pc-windows-gnu')) {
+    $targetLib = & $rustcCommand.Source --print target-libdir --target $target
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $targetLib -PathType Container)) {
+      throw "rustup is unavailable and Rust target '$target' is not installed. Install rustup or add the target first."
+    }
+  }
+  Write-Host 'rustup is unavailable; both required Rust targets are already installed.'
 }
 
 $profileArgs = @()
@@ -247,10 +262,18 @@ The preview starts gpservice.exe in brokered mode when you connect. gpservice
 provides the elevated VPN session while gpclient handles portal authentication
 and sends the session request over the local credential pipe and WebSocket.
 The default network mode applies portal routes and DNS to Windows. To use an
-SSH jump host from Termius, choose "Route only to an intermediate server" in the
-window. It adds one /32 route to the entered IPv4 host through Wintun and leaves
-Windows DNS and other portal routes unchanged. Enter the host IPv4 address in
-the field; 10.37.34.180 is only a placeholder example.
+SSH jump host from Termius, choose "Only selected hosts" in the Routing dialog.
+Add the IPv4 addresses that should use the VPN; each gets a /32 route through
+Wintun, while Windows DNS and the portal's other routes stay unchanged. You can
+add or remove hosts, or switch between selected-host and portal modes, while
+connected without restarting the VPN. The UI confirms success only after the
+service acknowledges the change; existing SSH connections may need reconnection
+if their route changes. Portal mode uses portal-supplied routes, not necessarily
+all internet traffic. Open "New VPN window" in the primary window for additional
+independent connections. Only one window at a time may own portal routing/DNS;
+others can use selected hosts. Switch the owner to selected hosts or disconnect
+it before moving portal routing/DNS to another window. SOCKS5 ports are assigned
+per window, starting at 1080. Connected reports the VPN transport, not SSH health.
 gpservice is launched on demand and is not installed with Windows Service
 Control Manager. This preview does not include the full private DodoProtect GUI.
 See bundled windows-build.md for current limitations and build instructions.

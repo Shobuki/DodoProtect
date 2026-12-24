@@ -95,9 +95,9 @@ pub(crate) struct ConnectArgs {
     long,
     requires = "service",
     value_name = "IPv4",
-    help = "Route only this intermediate IPv4 host through the VPN without applying portal routes or DNS"
+    help = "Route only this intermediate IPv4 host through the VPN without applying portal routes or DNS; repeat for several hosts"
   )]
-  pub(super) windows_intermediate_host: Option<Ipv4Addr>,
+  pub(super) windows_intermediate_host: Vec<Ipv4Addr>,
 
   #[arg(long, short = 'S', help = "Pass traffic to '--script' program, not tun")]
   pub(super) script_tun: bool,

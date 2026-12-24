@@ -14,10 +14,10 @@
     "windows": [
       {
         "title": "DodoProtect",
-        "width": 600,
-        "height": 720,
-        "minWidth": 540,
-        "minHeight": 600,
+        "width": 560,
+        "height": 600,
+        "minWidth": 480,
+        "minHeight": 520,
         "center": true,
         "resizable": true,
         "label": "main"

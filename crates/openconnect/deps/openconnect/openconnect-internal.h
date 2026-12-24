@@ -1300,6 +1300,9 @@ unsigned char unhex(const char *data);
 int script_setenv(struct openconnect_info *vpninfo, const char *opt, const char *val, int trunc, int append);
 int script_setenv_int(struct openconnect_info *vpninfo, const char *opt, int value);
 void prepare_script_env(struct openconnect_info *vpninfo);
+#ifdef _WIN32
+void refresh_windows_script_env(struct openconnect_info *vpninfo);
+#endif
 int script_config_tun(struct openconnect_info *vpninfo, const char *reason);
 int apply_script_env(struct oc_vpn_option *envs);
 void free_split_routes(struct oc_ip_info *ip_info);

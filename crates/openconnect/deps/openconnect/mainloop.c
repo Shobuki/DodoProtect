@@ -227,6 +227,21 @@ int openconnect_mainloop(struct openconnect_info *vpninfo,
 				ret = setup_tun_device(vpninfo);
 				if (ret)
 					break;
+				if (vpninfo->proto->proto == PROTO_GPST) {
+					/* Local interface setup can block while
+					 * scripts install routes and DNS. That is not
+					 * peer silence; otherwise a slow first setup
+					 * is immediately treated as a dead peer. */
+					time_t now = time(NULL);
+					vpninfo->ssl_times.last_rx = now;
+					vpninfo->ssl_times.last_tx = now;
+					vpninfo->ssl_times.last_dpd = 0;
+					if (vpninfo->dtls_times.dpd) {
+						vpninfo->dtls_times.last_rx = now;
+						vpninfo->dtls_times.last_tx = now;
+						vpninfo->dtls_times.last_dpd = 0;
+					}
+				}
 			}
 		}
 

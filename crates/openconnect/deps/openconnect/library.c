@@ -652,6 +652,34 @@ void free_optlist(struct oc_vpn_option *opt)
 	}
 }
 
+#ifdef _WIN32
+/* Rebuild the environment from the tunnel's current ip_info before a reconnect
+ * callback. The initial setup snapshot becomes stale after a rekey assigns a
+ * new tunnel address, routes, or DNS servers. */
+void refresh_windows_script_env(struct openconnect_info *vpninfo)
+{
+	struct oc_vpn_option *opt;
+	char *tundev = NULL;
+	int tunidx = -1;
+
+	for (opt = vpninfo->script_env; opt; opt = opt->next) {
+		if (!strcmp(opt->option, "TUNDEV") && opt->value)
+			tundev = strdup(opt->value);
+		else if (!strcmp(opt->option, "TUNIDX") && opt->value)
+			tunidx = atoi(opt->value);
+	}
+	free_optlist(vpninfo->script_env);
+	vpninfo->script_env = NULL;
+	prepare_script_env(vpninfo);
+	if (tundev) {
+		script_setenv(vpninfo, "TUNDEV", tundev, 0, 0);
+		free(tundev);
+	}
+	if (tunidx != -1)
+		script_setenv_int(vpninfo, "TUNIDX", tunidx);
+}
+#endif
+
 int install_vpn_opts(struct openconnect_info *vpninfo, struct oc_vpn_option *opt,
 		     struct oc_ip_info *ip_info)
 {

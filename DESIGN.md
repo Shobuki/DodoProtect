@@ -130,15 +130,15 @@ components:
 
 **Creative North Star: “Peta Transit”**
 
-DodoProtect presents VPN setup as a compact Windows work surface. The interface keeps connection state at the top, gathers portal and account details in one focused form, and makes the selected route legible before the user connects. Its structure follows the order of the task: identify the connection, choose gateway and route behavior, review the route, then connect or complete browser sign-in.
+DodoProtect presents VPN setup as a compact Windows work surface. The main window keeps only what the user needs on every connection: the saved connection picker, two summary rows, the connection status, and one primary action. Everything else opens on demand in a modal dialog over a dimmed backdrop. Its structure follows the order of the task: pick the connection, review the route, connect, and finish browser sign-in or gateway choice in the dialog that appears for that step.
 
-The visual signature is a thin, labeled transit line on a pale cyan ground. It uses only the source and destination the product knows, and changes its destination label to reflect portal-provided routes or the selected intermediate host. Public Sans, dark-teal ink, white raised work surfaces, visible focus, and restrained borders keep the compact controls readable. The palette and route treatment come from the selected Peta Transit direction; the surface avoids fictional network maps and stacks of unrelated settings cards.
+The visual signature is a thin, labeled transit line on a pale cyan ground. It uses only the source and destination the product knows, and changes its destination label to reflect portal-provided routes or the selected host list. Public Sans, dark-teal ink, white raised work surfaces, visible focus, and restrained borders keep the compact controls readable. The palette and route treatment come from the selected Peta Transit direction; the surface avoids fictional network maps and stacks of unrelated settings cards.
 
 **Key Characteristics:**
-- Compact Windows app shell with a text connection status.
-- One route strip that explains route and DNS scope before Connect.
+- Compact Windows app shell with a text connection status and a single Connect action that becomes Cancel or Disconnect.
+- One route strip that explains route and DNS scope before Connect; the strip is also the entry to the routing dialog.
+- Settings, routing, access tools, and diagnostics live in dialogs, so the main window stays short.
 - User-provided cyan palette, dark-teal labels, and Public Sans.
-- Secondary access tools and diagnostics in named disclosure rows.
 
 ## Colors
 
@@ -183,18 +183,19 @@ Public Sans is self-hosted at `apps/dodoprotect-ui/dist/assets/fonts/public-sans
 
 ## Layout
 
-The Windows window uses a centered content column capped at 760px. A compact header pairs the DodoProtect identity with a text status; the main area places the connection heading above one white form panel. Portal and account fields use two columns at ordinary widths, while route mode and gateway selection sit together above the route strip. The connection actions share one row at the end of the form.
+The Windows window is 560×600 with a 480×520 minimum. A compact header pairs the DodoProtect identity with a text status; the main area holds one white connection panel with the saved connection picker, a Connection settings summary row, the route strip (which opens the routing dialog), a status hint with contextual buttons for browser sign-in or gateway choice, and the primary action. A toolbar below the panel opens Access tools, Diagnostics, and the second VPN window.
 
-The built HTML supports narrow window widths: identity fields stack below 420px, route fields become two columns at 480px, the header and actions adapt below 400px, and the header padding changes below 620px. At 760px and wider, the header aligns to the centered content column. The primary panel uses compact internal spacing; access tools and diagnostics follow below as full-width sections with disclosure rows.
+Dialogs are native `<dialog>` elements shown with `showModal()`: a header with the title and a close button, a scrollable body, and a footer with Done. Each dialog traps keyboard focus, closes on Escape or a backdrop click, and returns focus to the control that opened it. Connection settings holds the portal, account, gateway mode, HIP report, and saved-connection controls; Routing holds the network mode segmented control and the host list; Access tools and Diagnostics hold the former disclosure rows. Sign-in callback and gateway choice open automatically when the connection reaches that step and can be reopened from the status hint. Destructive actions (deleting a saved connection, disconnecting Cloudflare WARP) confirm in the same dialog style instead of a system prompt.
 
 ## Elevation & Depth
 
-Depth is restrained and mostly comes from tonal layering: the pale canvas sits behind white work surfaces, with thin blue-gray borders separating fields and sections. The main connection panel is the only raised surface and uses one soft teal-tinted shadow; route, callback, and gateway surfaces use light fills and borders instead of additional shadows. Access tools remain flat behind divider lines.
+Depth is restrained and mostly comes from tonal layering: the pale canvas sits behind white work surfaces, with thin blue-gray borders separating fields and sections. The main connection panel is the only raised surface on the page and uses one soft teal-tinted shadow; dialogs are the only other raised surface and use a larger shadow over a dimmed backdrop. Route, callback, and gateway content use light fills and borders instead of additional shadows.
 
 ### Shadow Vocabulary
-- **Connection panel** (`0 5px 16px rgba(18, 58, 69, 0.08)`): the single low shadow under the main connection form.
+- **Connection panel** (`0 5px 16px rgba(18, 58, 69, 0.08)`): the low shadow under the main connection panel.
+- **Dialog** (`0 18px 48px rgba(18, 58, 69, 0.28)`) over `::backdrop` `rgba(18, 58, 69, 0.45)`: the modal layer for settings, routing, tools, diagnostics, and prompts.
 
-**The One Lift Rule.** Use the soft shadow for the primary connection panel; keep route details, prompts, and lower tool sections flat or border-defined.
+**The One Lift Rule.** Use the soft shadow for the primary connection panel and the larger shadow only for modal dialogs; keep route details and lower tool sections flat or border-defined.
 
 ## Shapes
 
@@ -227,14 +228,22 @@ The form language uses small, practical rounded corners: controls and buttons sh
 - **Style:** text status in a pale pill with a small state dot; the text remains visible in every connection state.
 - **State:** success, warning, connecting, and error states use separate dot colors while status copy names the state.
 
-### Disclosure Rows
-- **Style:** flat rows separated by thin rules, with a right-side chevron and a minimum 42px summary target.
-- **Behavior:** HIP reporting, Windows Firewall access, Cloudflare WARP status/disconnect, SOCKS5, and diagnostics remain available in named expandable sections; callback and gateway prompts remain visible when requested. Confirm before asking WARP to disconnect, and never remove WFP filters directly.
+### Dialogs
+
+- **Style:** white surface, 11px radius, one stronger border, a header with the title and a close button, a scrollable body, and a right-aligned footer with Done.
+- **Focus:** the dialog takes keyboard focus when it opens, traps it while open, closes on Escape or a backdrop click, and returns focus to the control that opened it.
+- **Entry:** Connection settings, Routing, Access tools, and Diagnostics open from the main view; sign-in and gateway dialogs open automatically at their connection step and can be reopened from the status hint.
+- **Sections:** HIP reporting, Windows Firewall access, Cloudflare WARP status/disconnect, SOCKS5, and diagnostics are grouped in named sections inside their dialog. Confirm before asking WARP to disconnect, and never remove WFP filters directly.
+
+### Segmented Control
+
+- **Style:** a two-option pill (Portal routes + DNS / Only selected hosts) with the selected segment raised on white; keyboard focus is shown on the segment.
+- **State:** both segments are disabled while connected; the VPN 2 window locks to Only selected hosts.
 
 ### Route Strip
 - **Character:** the single signature component, translating the route choice into a compact transit line.
-- **Structure:** a labeled Windows PC origin, thin arrow line, and the actual portal-route or intermediate-host destination.
-- **State:** route-only mode highlights the entered host and says Windows DNS and other portal routes stay unchanged. Portal mode says Windows uses the portal's routes and DNS.
+- **Structure:** a labeled Windows PC origin, thin arrow line, and the actual portal-route or host-list destination (for example `10.0.0.1 +2 more`). The strip is a button that opens the Routing dialog.
+- **State:** host-only mode lists the routed hosts in the destination and says Windows DNS and other portal routes stay unchanged; the routing dialog lets the user add or remove hosts, and while connected in host-only mode those changes are applied to the active tunnel immediately. Portal mode says Windows uses the portal's routes and DNS.
 - **Motion:** the route marker travels only while connecting; reduced-motion preferences disable the animation.
 
 ## Do's and Don'ts
@@ -243,9 +252,9 @@ The form language uses small, practical rounded corners: controls and buttons sh
 - **Do** use the user-provided cyan for the active route and the soft sky color for its ground; keep interface labels dark teal.
 - **Do** use Public Sans for interface text and tabular numerals for addresses, ports, and diagnostics.
 - **Do** keep a visible text status beside the state dot and retain the visible focus treatment.
-- **Do** place the route strip directly below route mode and explain route and DNS effects before Connect.
-- **Do** give concurrent VPN sessions separate windows titled “VPN 1” and “VPN 2”; each window owns one status, log, retry loop, and Disconnect action. Keep VPN 2 in one-host mode so its routing and DNS scope stays explicit.
-- **Do** keep Connect and Disconnect together at the end of the form, with secondary tools in named disclosure rows.
+- **Do** keep the main window to the saved connection picker, the settings and routing summaries, the status, and one primary action; open everything else in a dialog.
+- **Do** place the route strip on the main view and explain route and DNS effects before Connect; route any change to the host list through the Routing dialog.
+- **Do** give concurrent VPN sessions separate windows titled “VPN 1” and “VPN 2”; each window owns one status, log, retry loop, and Disconnect action, and VPN 2 stays in host-only mode so its routing and DNS scope stays explicit.
 
 ### Don't:
 - **Don't** draw a fictional network map; show one route line with only the source and destination the product knows.

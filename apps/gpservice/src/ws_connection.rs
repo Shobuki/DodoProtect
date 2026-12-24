@@ -410,6 +410,14 @@ async fn handle_client_message(
         return Ok(());
       }
 
+      if let WsRequest::SetTunnelHosts { hosts } = request {
+        let result = ctx
+          .set_tunnel_hosts(control, session_id, generation, hosts)
+          .await;
+        control.send(ConnectionCommand::Reply { id, result }).map_err(|_| ())?;
+        return Ok(());
+      }
+
       if let WsRequest::StoreEditedHipReportChunk(report) = request {
         let upload_id = report.upload_id.as_deref().and_then(|id| Uuid::parse_str(id).ok());
         let result = if report.upload_id.is_some() && upload_id.is_none() {

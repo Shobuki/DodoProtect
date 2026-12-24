@@ -670,7 +670,14 @@ impl ConnectHandler<'_> {
       ConnectRequest::new(info, plan)
         .with_os_profile(&profile)
         .with_interface(self.args.interface.clone())
-        .with_windows_intermediate_host(self.args.windows_intermediate_host.map(|host| host.to_string()))
+        .with_windows_intermediate_hosts(
+          self
+            .args
+            .windows_intermediate_host
+            .iter()
+            .map(|host| host.to_string())
+            .collect(),
+        )
         .with_ignore_tls_errors(self.shared_args.ignore_tls_errors)
         .with_hip_source(hip_source)
         .with_certificate_data(identity.map(|value| value.certificate_data().to_vec()))

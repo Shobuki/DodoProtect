@@ -1734,6 +1734,11 @@ static int check_and_maybe_submit_hip_report(struct openconnect_info *vpninfo)
 	return ret;
 }
 
+static int gpst_hip_reporting_configured(struct openconnect_info *vpninfo)
+{
+	return vpninfo->csd_wrapper || vpninfo->gp_hip_generate;
+}
+
 int gpst_setup(struct openconnect_info *vpninfo)
 {
 	int ret;
@@ -1763,9 +1768,10 @@ int gpst_setup(struct openconnect_info *vpninfo)
 	vpninfo->last_trojan = time(NULL);
 
 	/* Default HIP re-checking to 3600 seconds unless already set by
-	 * --force-trojan or portal config.
+	 * --force-trojan or portal config. Without a HIP mechanism there is
+	 * nothing to submit, and the periodic check only tears down the tunnel.
 	 */
-	if (!vpninfo->trojan_interval)
+	if (!vpninfo->trojan_interval && gpst_hip_reporting_configured(vpninfo))
 		vpninfo->trojan_interval = 3600;
 
 	/* Connect tunnel immediately if ESP is not going to be used */
@@ -1805,7 +1811,8 @@ int gpst_mainloop(struct openconnect_info *vpninfo, int *timeout, int readable)
 		/* Rekey or check-and-resubmit HIP if needed */
 		if (keepalive_action(&vpninfo->ssl_times, timeout) == KA_REKEY)
 			goto do_rekey;
-		else if (trojan_check_deadline(vpninfo, timeout))
+		else if (gpst_hip_reporting_configured(vpninfo) &&
+			 trojan_check_deadline(vpninfo, timeout))
 			goto do_recheck_hip;
 		return 0;
 	case DTLS_SECRET:
@@ -1960,7 +1967,8 @@ int gpst_mainloop(struct openconnect_info *vpninfo, int *timeout, int readable)
 		vpninfo->current_ssl_pkt = NULL;
 	}
 
-	if (trojan_check_deadline(vpninfo, timeout)) {
+	if (gpst_hip_reporting_configured(vpninfo) &&
+	    trojan_check_deadline(vpninfo, timeout)) {
 	do_recheck_hip:
 		vpn_progress(vpninfo, PRG_INFO, _("GlobalProtect HIP check due\n"));
 		/* We could just be lazy and treat this as a reconnect, but that

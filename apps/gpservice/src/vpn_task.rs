@@ -46,6 +46,7 @@ pub(crate) struct TunnelBinding {
   pub attempt: u64,
   pub monitor: Option<Arc<gptunnel::TunnelMonitor>>,
   pub non_tunnel: bool,
+  pub host_routes: Option<Arc<crate::vpn_script::HostRoutes>>,
 }
 
 impl LifecycleHandle {
@@ -400,6 +401,7 @@ enum LifecycleEvent {
   TunnelMonitor {
     attempt: u64,
     monitor: Arc<gptunnel::TunnelMonitor>,
+    host_routes: Option<Arc<crate::vpn_script::HostRoutes>>,
   },
   Start {
     attempt: u64,
@@ -533,13 +535,14 @@ impl VpnTask {
 
   async fn handle_event(&mut self, event: LifecycleEvent) {
     match event {
-      LifecycleEvent::TunnelMonitor { attempt, monitor } => {
+      LifecycleEvent::TunnelMonitor { attempt, monitor, host_routes } => {
         if self.active.as_ref().is_some_and(|active| active.attempt == attempt) {
           let non_tunnel = false;
           self.lifecycle.tunnel.send_replace(TunnelBinding {
             attempt,
             monitor: Some(monitor),
             non_tunnel,
+            host_routes,
           });
         }
       }
@@ -594,6 +597,7 @@ impl VpnTask {
     self.lifecycle.tunnel.send_replace(TunnelBinding {
       attempt,
       monitor: None,
+      host_routes: None,
       non_tunnel: connection
         .request
         .plan()

@@ -1229,6 +1229,19 @@ int ssl_reconnect(struct openconnect_info *vpninfo)
 	int timeout;
 	int interval;
 	int tun_up = tun_is_up(vpninfo);
+#ifdef _WIN32
+	/* For a GlobalProtect NLB tunnel over ESP, the authoritative client
+	 * address and routes arrive from the NLB tunnel-control exchange in the
+	 * ESP mainloop. Reconfiguring the interface here with the intermediate
+	 * getconfig values would tear down working connections even when the
+	 * final NLB configuration is unchanged. */
+	int defer_reconnect_config = tun_up &&
+		vpninfo->proto->proto == PROTO_GPST &&
+		vpninfo->gp_nlb.enabled &&
+		vpninfo->dtls_state == DTLS_ESTABLISHED;
+#else
+	int defer_reconnect_config = 0;
+#endif
 
 	if (tun_up)
 		report_tunnel_event(vpninfo, OC_TUNNEL_RECONNECTING);
@@ -1274,7 +1287,10 @@ int ssl_reconnect(struct openconnect_info *vpninfo)
 			interval = RECONNECT_INTERVAL_MAX;
 	}
 
-	if (tun_up) {
+	if (tun_up && !defer_reconnect_config) {
+#ifdef _WIN32
+		refresh_windows_script_env(vpninfo);
+#endif
 		ret = script_config_tun(vpninfo, "reconnect");
 		if (ret && vpninfo->configure_tun)
 			return ret;

@@ -44,6 +44,7 @@ const SECONDARY_CONNECTION_ENV: &str = "DODOPROTECT_SECONDARY_CONNECTION";
 const WEBVIEW2_CLIENT_KEY: &str = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
 const FIREWALL_RULE_NAME: &str = "DodoProtect (app-managed) - gpclient HTTPS";
 static NEXT_INTERFACE_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_CONNECTION_WINDOW_ID: AtomicU64 = AtomicU64::new(2);
 
 #[derive(Clone)]
 struct ClientState {
@@ -64,8 +65,9 @@ struct ClientState {
   expected_exit_processes: Arc<Mutex<HashSet<u32>>>,
   broker_instance_id: String,
   secondary_connection: bool,
+  connection_number: u64,
   suggested_profile_id: Option<String>,
-  secondary_window_process: Arc<Mutex<Option<Child>>>,
+  secondary_window_process: Arc<Mutex<Vec<Child>>>,
   diagnostics: Diagnostics,
 }
 
@@ -89,6 +91,10 @@ impl Default for ClientState {
       expected_exit_processes: Arc::default(),
       broker_instance_id: Uuid::new_v4().simple().to_string(),
       secondary_connection: std::env::var_os(SECONDARY_CONNECTION_ENV).is_some(),
+      connection_number: std::env::var(SECONDARY_CONNECTION_ENV)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1),
       suggested_profile_id: std::env::var(STARTUP_PROFILE_ID_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty()),
@@ -106,7 +112,7 @@ struct ReconnectConfig {
   hip_report: bool,
   gateway_mode: String,
   route_mode: String,
-  intermediate_host: String,
+  intermediate_hosts: Vec<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -126,6 +132,7 @@ struct OutputEvent {
 #[serde(rename_all = "camelCase")]
 struct ConnectionWindowInfo {
   secondary_connection: bool,
+  connection_number: u64,
   suggested_profile_id: Option<String>,
   proxy_port: u16,
 }
@@ -140,13 +147,8 @@ fn start_vpn(
   hip_report: bool,
   gateway_mode: String,
   route_mode: String,
-  intermediate_host: String,
+  intermediate_hosts: Vec<String>,
 ) -> Result<(), String> {
-  if state.secondary_connection && route_mode != "intermediate-host" {
-    return Err(
-      "The second VPN window must use Route only one host to keep Windows routes and DNS clear.".to_owned(),
-    );
-  }
   let password = Zeroizing::new(password);
   state.diagnostics.record("ui", "connect_clicked", serde_json::json!({}));
   state.reconnect_loop_active.store(true, Ordering::Release);
@@ -163,7 +165,7 @@ fn start_vpn(
       hip_report,
       gateway_mode,
       route_mode,
-      intermediate_host,
+      intermediate_hosts,
     },
     false,
   );
@@ -204,17 +206,14 @@ fn start_vpn_with_config(
     );
     return Err(error);
   }
-  let intermediate_host = match validate_route_mode(&config.route_mode, &config.intermediate_host) {
-    Ok(host) => host,
-    Err(error) => {
-      state.diagnostics.record(
-        "ui",
-        "connection_attempt_rejected",
-        serde_json::json!({ "reason": error.as_str() }),
-      );
-      return Err(error);
-    }
-  };
+  let intermediate_hosts = validate_route_mode(&config.route_mode, &config.intermediate_hosts).map_err(|error| {
+    state.diagnostics.record(
+      "ui",
+      "connection_attempt_rejected",
+      serde_json::json!({ "reason": error.as_str() }),
+    );
+    error
+  })?;
   state.diagnostics.record(
     "ui",
     "connection_attempt_started",
@@ -224,7 +223,7 @@ fn start_vpn_with_config(
       "username_supplied": true,
       "gateway_mode": config.gateway_mode.as_str(),
       "route_mode": config.route_mode.as_str(),
-      "intermediate_host": intermediate_host.map(|host| host.to_string()),
+      "intermediate_hosts": intermediate_hosts,
       "hip_report": config.hip_report,
     }),
   );
@@ -292,6 +291,8 @@ fn start_vpn_with_config(
     .parent()
     .ok_or_else(|| "gpclient.exe has no parent directory".to_owned())?;
   let mut command = Command::new(&executable);
+  let lock_file = gpclient_lock_file_path(&state.broker_instance_id, state.connection_number);
+  command.arg("--lock-file").arg(&lock_file);
   command.args([
     "connect",
     config.portal.as_str(),
@@ -312,7 +313,7 @@ fn start_vpn_with_config(
   if config.hip_report {
     command.arg("--hip");
   }
-  if let Some(host) = intermediate_host {
+  for host in &intermediate_hosts {
     command.arg("--windows-intermediate-host").arg(host.to_string());
   }
   if !state.reconnect_loop_active.load(Ordering::Acquire)
@@ -381,6 +382,7 @@ fn start_vpn_with_config(
     Arc::clone(&state.connected),
     Arc::clone(&state.network_setup_warning),
     Arc::clone(&state.gateway_choices),
+    Arc::clone(&state.reconnect_config),
     Arc::clone(&state.local_socket_block_detected),
     state.diagnostics.clone(),
     app.clone(),
@@ -393,6 +395,7 @@ fn start_vpn_with_config(
     Arc::clone(&state.connected),
     Arc::clone(&state.network_setup_warning),
     Arc::clone(&state.gateway_choices),
+    Arc::clone(&state.reconnect_config),
     Arc::clone(&state.local_socket_block_detected),
     state.diagnostics.clone(),
     app.clone(),
@@ -448,7 +451,7 @@ fn start_saved_vpn(
   hip_report: bool,
   gateway_mode: String,
   route_mode: String,
-  intermediate_host: String,
+  intermediate_hosts: Vec<String>,
 ) -> Result<(), String> {
   let (profile, password) = saved_profiles::load_profile(&profile_id)?;
   state.diagnostics.record(
@@ -465,8 +468,48 @@ fn start_saved_vpn(
     hip_report,
     gateway_mode,
     route_mode,
-    intermediate_host,
+    intermediate_hosts,
   )
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn update_tunnel_routing(state: State<'_, ClientState>, route_mode: String, hosts: Vec<String>) -> Result<(), String> {
+  let hosts = validate_route_mode(&route_mode, &hosts)?;
+  if !state.connected.load(Ordering::Acquire) {
+    return Err("Wait for the VPN to connect before changing its routing".to_owned());
+  }
+  let payload = serde_json::to_string(&hosts.iter().map(std::string::ToString::to_string).collect::<Vec<_>>())
+    .map_err(|error| format!("Could not prepare the routing update: {error}"))?;
+  write_process_input(&state.process, &format!("GPCLIENT_HOSTS:{payload}"))?;
+  state.diagnostics.record(
+    "ui",
+    "tunnel_routing_update_requested",
+    serde_json::json!({ "route_mode": route_mode, "count": hosts.len() }),
+  );
+  Ok(())
+}
+
+fn write_process_input(process: &Arc<Mutex<Option<Arc<Mutex<Child>>>>>, line: &str) -> Result<(), String> {
+  let child = process
+    .lock()
+    .map_err(|_| "VPN process state is unavailable".to_owned())?
+    .clone()
+    .ok_or_else(|| "The VPN process is no longer running".to_owned())?;
+  let mut child = child
+    .lock()
+    .map_err(|_| "VPN process state is unavailable".to_owned())?;
+  if child.try_wait().map_err(|error| error.to_string())?.is_some() {
+    return Err("The VPN process has already exited".to_owned());
+  }
+  let input = child
+    .stdin
+    .as_mut()
+    .ok_or_else(|| "The VPN process input is unavailable".to_owned())?;
+  input
+    .write_all(line.as_bytes())
+    .and_then(|_| input.write_all(b"\n"))
+    .and_then(|_| input.flush())
+    .map_err(|error| format!("Could not send the host list: {error}"))
 }
 
 fn ensure_gpservice_running(state: &ClientState, app: AppHandle) -> Result<(), String> {
@@ -822,7 +865,7 @@ fn emit_service_line(
     );
   }
   diagnostics.output_line("gpservice", stream, &line);
-  record_service_diagnostic_line(app, diagnostics, &line);
+  record_service_diagnostic_line(diagnostics, &line);
   let _ = app.emit(
     "gpclient-output",
     OutputEvent {
@@ -832,27 +875,13 @@ fn emit_service_line(
   );
 }
 
-fn record_service_diagnostic_line(app: &AppHandle, diagnostics: &Diagnostics, line: &str) {
+fn record_service_diagnostic_line(diagnostics: &Diagnostics, line: &str) {
   if let Some((_, phase)) = line.split_once("VPN tunnel phase: ") {
     let phase = phase.trim();
-    diagnostics.record(
-      "vpn",
-      "tunnel_phase_changed",
-      serde_json::json!({ "phase": phase }),
-    );
-    match phase {
-      "reconnecting" => emit_status(app, diagnostics, "reconnecting"),
-      "reconnected" => emit_status(app, diagnostics, "connected"),
-      "establishing" => emit_status(app, diagnostics, "connecting"),
-      _ => {}
-    }
+    diagnostics.record("vpn", "tunnel_phase_changed", serde_json::json!({ "phase": phase }));
   }
   if let Some(dns) = line.strip_prefix("VPN DNS: ") {
-    diagnostics.record(
-      "network",
-      "vpn_dns_negotiated",
-      serde_json::json!({ "servers": dns }),
-    );
+    diagnostics.record("network", "vpn_dns_negotiated", serde_json::json!({ "servers": dns }));
   } else if let Some(suffix) = line.strip_prefix("VPN search domains: ") {
     diagnostics.record(
       "network",
@@ -934,12 +963,30 @@ fn gpservice_lock_file_path(instance_id: &str) -> PathBuf {
     .join("gpservice.lock")
 }
 
+fn gpclient_lock_file_path(instance_id: &str, connection_number: u64) -> PathBuf {
+  std::env::var_os("LOCALAPPDATA")
+    .map(PathBuf::from)
+    .unwrap_or_else(std::env::temp_dir)
+    .join("DodoProtect")
+    .join("instances")
+    .join(instance_id)
+    .join(format!("gpclient-{connection_number}.lock"))
+}
+
+fn connection_proxy_port(number: u64) -> u16 {
+  u16::try_from(number)
+    .ok()
+    .and_then(|number| number.checked_add(1079))
+    .unwrap_or(0)
+}
+
 #[tauri::command]
 fn connection_window_info(state: State<'_, ClientState>) -> ConnectionWindowInfo {
   ConnectionWindowInfo {
     secondary_connection: state.secondary_connection,
+    connection_number: state.connection_number,
     suggested_profile_id: state.suggested_profile_id.clone(),
-    proxy_port: if state.secondary_connection { 1081 } else { 1080 },
+    proxy_port: connection_proxy_port(state.connection_number),
   }
 }
 
@@ -949,19 +996,15 @@ fn open_second_connection_window(
   source_profile_id: Option<String>,
 ) -> Result<(), String> {
   if state.secondary_connection {
-    return Err("This is the second VPN window. Use the first window to open another connection.".to_owned());
+    return Err("Use the primary VPN window to open another connection.".to_owned());
   }
 
   let mut child_slot = state
     .secondary_window_process
     .lock()
-    .map_err(|_| "Second VPN window state is unavailable")?;
-  if let Some(child) = child_slot.as_mut() {
-    if child.try_wait().map_err(|error| error.to_string())?.is_none() {
-      return Err("The second VPN window is already open.".to_owned());
-    }
-    *child_slot = None;
-  }
+    .map_err(|_| "Additional VPN window state is unavailable")?;
+  child_slot.retain_mut(|child| child.try_wait().ok().flatten().is_none());
+  let connection_number = NEXT_CONNECTION_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
 
   let executable = std::env::current_exe().map_err(|error| format!("Could not find DodoProtect: {error}"))?;
   let working_directory = executable
@@ -973,7 +1016,7 @@ fn open_second_connection_window(
     .current_dir(working_directory)
     .env_remove(STARTUP_PROFILE_ID_ENV)
     .creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
-  command.env(SECONDARY_CONNECTION_ENV, "1");
+  command.env(SECONDARY_CONNECTION_ENV, connection_number.to_string());
   if let Some(profile_id) = source_profile_id.filter(|value| !value.trim().is_empty()) {
     command.env(STARTUP_PROFILE_ID_ENV, profile_id);
   }
@@ -985,7 +1028,7 @@ fn open_second_connection_window(
     "second_connection_window_opened",
     serde_json::json!({ "process_id": child.id() }),
   );
-  *child_slot = Some(child);
+  child_slot.push(child);
   Ok(())
 }
 
@@ -1316,7 +1359,7 @@ fn start_socks_proxy(app: AppHandle, state: State<'_, ClientState>) -> Result<St
   if let Some(proxy) = proxy_slot.as_ref() {
     return Ok(proxy.address().to_string());
   }
-  let proxy_port = if state.secondary_connection { 1081 } else { 1080 };
+  let proxy_port = connection_proxy_port(state.connection_number);
   let proxy = match SocksProxy::start(interface_alias.clone(), proxy_port, state.diagnostics.clone()) {
     Ok(proxy) => proxy,
     Err(error) => {
@@ -1361,32 +1404,32 @@ fn stop_socks_proxy_state(state: &ClientState) {
 }
 
 #[tauri::command]
-fn open_auth_url(url: String, state: State<'_, ClientState>) -> Result<(), String> {
-  let url = url.trim();
-  if !(url.starts_with("https://") || url.starts_with("http://")) || url.chars().any(char::is_control) {
-    state.diagnostics.record(
-      "auth",
-      "signin_page_open_rejected",
-      serde_json::json!({ "reason": "invalid_http_url" }),
-    );
-    return Err("The authentication link is not a valid HTTP or HTTPS URL".to_owned());
+fn refresh_sign_in(app: AppHandle, state: State<'_, ClientState>) -> Result<(), String> {
+  if state.connected.load(Ordering::Acquire) {
+    return Err("The VPN is connected; disconnect before requesting a new sign-in link".to_owned());
   }
-  match open_url(url) {
-    Ok(()) => {
-      state
-        .diagnostics
-        .record("auth", "signin_page_reopened", serde_json::json!({}));
-      Ok(())
+  let config = state
+    .reconnect_config
+    .lock()
+    .map_err(|_| "VPN reconnect state is unavailable".to_owned())?
+    .clone()
+    .ok_or_else(|| "There is no active sign-in to refresh".to_owned())?;
+  state
+    .diagnostics
+    .record("auth", "fresh_signin_link_requested", serde_json::json!({}));
+
+  if let Err(error) = cancel_sign_in(app.clone(), state.clone()) {
+    if let Ok(mut saved) = state.reconnect_config.lock() {
+      *saved = Some(config);
     }
-    Err(error) => {
-      state.diagnostics.record(
-        "auth",
-        "signin_page_open_failed",
-        serde_json::json!({ "error": error.to_string() }),
-      );
-      Err(format!("Could not open the authentication page: {error}"))
-    }
+    state.reconnect_loop_active.store(true, Ordering::Release);
+    return Err(error);
   }
+
+  state.auto_reconnect_pending.store(false, Ordering::Release);
+  state.reconnect_attempts.store(0, Ordering::Release);
+  state.reconnect_loop_active.store(true, Ordering::Release);
+  start_vpn_with_config(app, state.inner().clone(), config, false)
 }
 
 fn validate_start_fields(portal: &str, username: &str, password: &str) -> Result<(), String> {
@@ -1406,17 +1449,31 @@ fn validate_start_fields(portal: &str, username: &str, password: &str) -> Result
   Ok(())
 }
 
-fn validate_route_mode(route_mode: &str, intermediate_host: &str) -> Result<Option<std::net::Ipv4Addr>, String> {
+const MAX_ROUTE_HOSTS: usize = 64;
+
+fn validate_route_mode(route_mode: &str, intermediate_hosts: &[String]) -> Result<Vec<std::net::Ipv4Addr>, String> {
   match route_mode {
-    "portal" => Ok(None),
+    "portal" => Ok(Vec::new()),
     "intermediate-host" => {
-      let host = intermediate_host
-        .parse::<std::net::Ipv4Addr>()
-        .map_err(|_| "Enter the intermediate server's IPv4 address".to_owned())?;
-      if host.is_unspecified() || host.is_multicast() {
-        return Err("The intermediate server address must be a unicast IPv4 address".to_owned());
+      let mut hosts = Vec::new();
+      for entry in intermediate_hosts {
+        let host = entry
+          .parse::<std::net::Ipv4Addr>()
+          .map_err(|_| "Each routed host must be an IPv4 address".to_owned())?;
+        if host.is_unspecified() || host.is_multicast() {
+          return Err("Each routed host must be a unicast IPv4 address".to_owned());
+        }
+        if !hosts.contains(&host) {
+          hosts.push(host);
+        }
       }
-      Ok(Some(host))
+      if hosts.is_empty() {
+        return Err("Add at least one host to route through the VPN".to_owned());
+      }
+      if hosts.len() > MAX_ROUTE_HOSTS {
+        return Err(format!("Route at most {MAX_ROUTE_HOSTS} hosts through the VPN"));
+      }
+      Ok(hosts)
     }
     _ => Err("Choose a valid VPN network mode".to_owned()),
   }
@@ -1616,7 +1673,8 @@ fn disconnect_cloudflare_warp(state: State<'_, ClientState>) -> Result<String, S
     .diagnostics
     .record("network", "cloudflare_warp_disconnect_requested", serde_json::json!({}));
   let result = run_cloudflare_warp_cli(&["disconnect"]).map(|_| {
-    "Disconnect request sent to Cloudflare WARP. Check its status below; a managed Always On policy may reconnect it.".to_owned()
+    "Disconnect request sent to Cloudflare WARP. Check its status below; a managed Always On policy may reconnect it."
+      .to_owned()
   });
   state.diagnostics.record(
     "network",
@@ -1634,6 +1692,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
   connected: Arc<AtomicBool>,
   network_setup_warning: Arc<AtomicBool>,
   gateway_choices: Arc<Mutex<Vec<GatewayChoice>>>,
+  reconnect_config: Arc<Mutex<Option<ReconnectConfig>>>,
   local_socket_block_detected: Arc<AtomicBool>,
   diagnostics: Diagnostics,
   app: AppHandle,
@@ -1656,6 +1715,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
               &connected,
               &network_setup_warning,
               &gateway_choices,
+              &reconnect_config,
               &local_socket_block_detected,
               &diagnostics,
               &app,
@@ -1685,6 +1745,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
             &connected,
             &network_setup_warning,
             &gateway_choices,
+            &reconnect_config,
             &local_socket_block_detected,
             &diagnostics,
             &app,
@@ -1710,6 +1771,7 @@ fn process_output_line(
   connected: &AtomicBool,
   network_setup_warning: &AtomicBool,
   gateway_choices: &Arc<Mutex<Vec<GatewayChoice>>>,
+  reconnect_config: &Arc<Mutex<Option<ReconnectConfig>>>,
   local_socket_block_detected: &AtomicBool,
   diagnostics: &Diagnostics,
   app: &AppHandle,
@@ -1741,6 +1803,45 @@ fn process_output_line(
     }
     let _ = app.emit("gpclient-gateways", choices);
     emit_status(app, diagnostics, "waiting-for-gateway-selection");
+    return;
+  }
+  if let Some(payload) = line.strip_prefix("GPCLIENT_HOSTS_APPLIED:")
+    && let Ok(hosts) = serde_json::from_str::<Vec<String>>(payload)
+  {
+    if let Ok(mut reconnect) = reconnect_config.lock()
+      && let Some(config) = reconnect.as_mut()
+    {
+      config.route_mode = if hosts.is_empty() {
+        "portal"
+      } else {
+        "intermediate-host"
+      }
+      .to_owned();
+      config.intermediate_hosts = hosts.clone();
+    }
+    diagnostics.record("vpn", "tunnel_hosts_applied", serde_json::json!({ "hosts": &hosts }));
+    let _ = app.emit("gpclient-tunnel-hosts", hosts);
+    return;
+  }
+  if let Some(reason) = line.strip_prefix("GPCLIENT_HOSTS_REJECTED:") {
+    diagnostics.record(
+      "ui",
+      "tunnel_hosts_update_rejected",
+      serde_json::json!({ "reason": reason }),
+    );
+    let _ = app.emit("gpclient-tunnel-hosts-error", reason.to_owned());
+    return;
+  }
+  if let Some(phase) = line.strip_prefix("GPCLIENT_TUNNEL_PHASE:")
+    && let Some(status) = tunnel_phase_status(phase.trim())
+  {
+    connected.store(status == "connected", Ordering::Release);
+    let status = if status == "connected" && network_setup_warning.load(Ordering::Acquire) {
+      "connected-with-warning"
+    } else {
+      status
+    };
+    emit_status(app, diagnostics, status);
     return;
   }
   if line.contains("Reading password from standard input") {
@@ -1827,6 +1928,15 @@ fn emit_status(app: &AppHandle, diagnostics: &Diagnostics, status: &'static str)
   let _ = app.emit("gpclient-status", status);
 }
 
+fn tunnel_phase_status(phase: &str) -> Option<&'static str> {
+  match phase {
+    "reconnecting" | "ended" => Some("reconnecting"),
+    "reconnected" | "connected" => Some("connected"),
+    "establishing" => Some("connecting"),
+    _ => None,
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -1851,6 +1961,24 @@ mod tests {
       read_service_ready(&mut reader).unwrap_err(),
       "gpservice.exe exited before its broker was ready"
     );
+  }
+
+  #[test]
+  fn tunnel_phase_ended_clears_connected_before_client_exit() {
+    assert_eq!(tunnel_phase_status("ended"), Some("reconnecting"));
+  }
+
+  #[test]
+  fn tunnel_phase_connected_recovers_after_transport_loss() {
+    assert_eq!(tunnel_phase_status("connected"), Some("connected"));
+  }
+
+  #[test]
+  fn independent_windows_receive_distinct_proxy_ports() {
+    assert_eq!(connection_proxy_port(1), 1080);
+    assert_eq!(connection_proxy_port(2), 1081);
+    assert_eq!(connection_proxy_port(3), 1082);
+    assert_eq!(connection_proxy_port(u64::MAX), 0);
   }
 
   #[test]
@@ -2265,12 +2393,7 @@ pub fn run() {
     .manage(state)
     .setup(move |app| {
       if let Some(window) = app.get_webview_window("main") {
-        let title = if integration_state.secondary_connection {
-          "DodoProtect — VPN 2"
-        } else {
-          "DodoProtect — VPN 1"
-        };
-        let _ = window.set_title(title);
+        let _ = window.set_title(&format!("DodoProtect — VPN {}", integration_state.connection_number));
       }
       if let Err(error) = integration_state.diagnostics.start() {
         let _ = app.emit(
@@ -2286,7 +2409,7 @@ pub fn run() {
           "application_started",
           serde_json::json!({
             "process_id": std::process::id(),
-            "connection_window": if integration_state.secondary_connection { 2 } else { 1 },
+            "connection_window": integration_state.connection_number,
             "broker_instance_id": integration_state.broker_instance_id.as_str(),
           }),
         );
@@ -2311,11 +2434,12 @@ pub fn run() {
       delete_saved_profile,
       submit_callback,
       submit_gateway_choice,
+      update_tunnel_routing,
       stop_vpn,
       cancel_sign_in,
       start_socks_proxy,
       stop_socks_proxy,
-      open_auth_url,
+      refresh_sign_in,
       diagnostic_log_path,
       open_diagnostic_log_folder,
       request_firewall_access,

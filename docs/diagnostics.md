@@ -95,6 +95,19 @@ addresses, DNS servers, and internal search domains can identify an
 organization; review the file before sharing it. Open the log folder from the
 Windows app's diagnostics controls.
 
+The Windows UI follows the broker's tunnel phase/transport events. An ended
+transport clears Connected immediately and triggers the existing retry path;
+Connected is not a health check for SSH, a database, or the destination server.
+A transport can remain reported available while an application connection is
+stalled. For mobile-network failures, compare the tunnel phase timestamps with
+the SSH failure time and a separate destination/port reachability check. No
+live Telkomsel/SSH reproduction has been completed for this change.
+
+Routing changes are successful only after the service acknowledges them. Include
+the number of open VPN windows, the applied routing mode in each, and any
+routing/DNS ownership error when reporting a failed live switch. Redact host
+addresses and DNS configuration before sharing.
+
 Include your installation method and the exact command or GUI steps that fail.
 Replace private portal names with `<portal>` and omit credentials. If you cannot
 run the collector, provide the app version, OS, and relevant desktop,

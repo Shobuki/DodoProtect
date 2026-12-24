@@ -302,19 +302,23 @@ impl RequestDispatcher {
       | WsRequest::GetHipApprovalStatus { .. }
       | WsRequest::ReadHipPreviewChunk(_)
       | WsRequest::GetLastSubmittedHipReport
-      | WsRequest::SetTunnelStatisticsEnabled { .. } => {
+      | WsRequest::SetTunnelStatisticsEnabled { .. }
+      | WsRequest::SetTunnelHosts { .. } => {
         unreachable!("session-bound request was already dispatched")
       }
     }
   }
 
   fn validate_connect_request(&self, request: &gpapi::service::request::ConnectRequest) -> Result<(), &'static str> {
-    if let Some(host) = request.args().windows_intermediate_host() {
-      let address = host
-        .parse::<std::net::Ipv4Addr>()
-        .map_err(|_| "Windows intermediate host must be an IPv4 address")?;
-      if address.is_unspecified() || address.is_multicast() {
-        return Err("Windows intermediate host must be a unicast IPv4 address");
+    let hosts = request.args().windows_intermediate_hosts();
+    if !hosts.is_empty() {
+      for host in hosts {
+        let address = host
+          .parse::<std::net::Ipv4Addr>()
+          .map_err(|_| "Windows intermediate hosts must be IPv4 addresses")?;
+        if address.is_unspecified() || address.is_multicast() {
+          return Err("Windows intermediate hosts must be unicast IPv4 addresses");
+        }
       }
       #[cfg(not(target_os = "windows"))]
       return Err("Intermediate-host routing is available only on Windows");

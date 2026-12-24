@@ -1,406 +1,267 @@
 // Based on https://gitlab.com/openconnect/vpnc-scripts/-/blob/6cdb2fe2d75be324564fe27ff85a5e1bb17a66b0/vpnc-script-win.js
-// Local updates handle IPv6 split-route cleanup and the VPN connection-specific DNS suffix.
-// Updated on 2025-07-27 by Malcolm Chan <mmwelt@gmail.com> ("Fix to only remove the IPv6 default route if the tunnel has an IPv6 address.")
-//
-// vpnc-script-win.js
-//
+// Routing, IP and DNS configuration for OpenConnect (Windows JScript / ES3).
 // Originally part of vpnc source code:
 // © 2007-2008 Maurice Massar, Jörg Mayer, Antonio Borneo, et al.
 // © 2014 David Woodhouse <dwmw2@infradead.org>
 // © 2020-2022 Daniel Lenski <dlenski@gmail.com> et al.
-//
-// Routing, IP, and DNS configuration script for OpenConnect.
-//
-// Microsoft's "JScript" is what we're actually using here.  It's
-// based on a truly ancient version of JavaScript (ECMAScript 3.0
-// according to a Microsoft engineer, see
-// https://stackoverflow.com/a/28331933) so it doesn't include any
-// modern features:
-//   - no String.prototype.trim       (ECMAScript 5.0)
-//   - no Date.prototype.toISOString  (ECMAScript 5.1)
-//   - no 'const'                     (ECMAScript 6.0)
-
-// --------------------------------------------------------------
-// Initial setup
-// --------------------------------------------------------------
+// Previous local updates (2025-07-27): Malcolm Chan <mmwelt@gmail.com>.
+// Local changes: idempotent interface-scoped cleanup and live routing modes.
+// Physical endpoint/exclusion routes are deliberately retained in ActiveStore:
+// another independent VPN window may still need the same physical bypass.
 
 var accumulatedExitCode = 0;
 var ws = WScript.CreateObject("WScript.Shell");
 var env = ws.Environment("Process");
 var comspec = ws.ExpandEnvironmentStrings("%comspec%");
+var validateOnly = false;
 
-var ERROR = 0, INFO = 1, DEBUG = 2, TRACE = 3;
-var logLevel = parseInt(env("LOG_LEVEL")) || INFO;
-var logTimestamps = false;
-
-// How to add the default internal route
-// 0 - As interface gateway when setting properties
-// 1 - As a 0.0.0.0/0 route with a lower metric than the default route
-// 2 - As 0.0.0.0/1 + 128.0.0.0/1 routes (override the default route cleanly)
-var REDIRECT_GATEWAY_METHOD = 0;
-
-// --------------------------------------------------------------
-// Utilities
-// --------------------------------------------------------------
-
-function ocTimestamp(d) {
-    // Matches format of `openconnect --timestamp` ("%Y-%m-%d %H:%M:%S", local time)
-    function pad(number) {
-        if (number < 10)
-            return '0' + number;
-        return number;
+function run(cmd) {
+    if (validateOnly) return "";
+    var process = ws.Exec(comspec + " /C \"" + cmd + "\" 2>&1");
+    process.StdIn.Close();
+    var output = process.StdOut.ReadAll();
+    if (process.ExitCode != 0) {
+        accumulatedExitCode = 1;
+        WScript.Echo(cmd + " failed (" + process.ExitCode + "): " + output);
+        throw new Error("Windows network configuration failed");
     }
-    return (d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' '
-            + pad(d.getHours()) + ':' + pad(d.getMinutes())   + ':' + pad(d.getSeconds()));
+    return output;
 }
 
-function echo(level, msg)
-{
-    var msg_write;
-    if (logLevel < level)
-        return;
-
-    if (logTimestamps)
-        msg_write = "[" + ocTimestamp(new Date()) + "] " + msg;
-    else
-        msg_write = msg;
-
-    if (env("LOG2FILE")) {
-        log.WriteLine(msg_write);
-    } else {
-        WScript.echo(msg_write);
-    }
+function ps(body) {
+    // All interpolated inputs below are validated numbers, IPs, prefixes or
+    // DNS labels. No portal-provided text is evaluated as a shell command.
+    return run("powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"" +
+        "$ErrorActionPreference='Stop'; " + body + "\"");
 }
 
-function run_silent(cmd)
-{
-    var fullCmd = comspec + " /C \"" + cmd + "\" > NUL 2>&1";
-    var oExec = ws.Exec(fullCmd);
-    oExec.StdIn.Close();
+function integer(input, minimum, maximum) {
+    if (!/^\d+$/.test(input) || Number(input) < minimum || Number(input) > maximum)
+        throw new Error("Invalid integer in network configuration: " + input);
+    return String(Number(input));
 }
 
-function run(cmd)
-{
-    var fullCmd = comspec + " /C \"" + cmd + "\" 2>&1";
-    echo(DEBUG, "-> " + fullCmd);
-    var oExec = ws.Exec(fullCmd);
-    oExec.StdIn.Close();
-
-    var s = oExec.StdOut.ReadAll();
-
-    var exitCode = oExec.ExitCode;
-    if (exitCode != 0)
-        echo(ERROR, "\"" + cmd + "\" returned non-zero exit status: " + exitCode);
-    echo((exitCode != 0 ? ERROR : TRACE), "   stdout+stderr dump: " + s);
-    accumulatedExitCode += exitCode;
-
-    return s;
+function ip4(input) {
+    var parts = input.split(".");
+    if (parts.length != 4) throw new Error("Invalid IPv4 address");
+    for (var i = 0; i < 4; i++) parts[i] = integer(parts[i], 0, 255);
+    return parts.join(".");
 }
 
-function getDefaultGateway4()
-{
-    if (run("route print").match(/0\.0\.0\.0 *(0|128)\.0\.0\.0 *([0-9\.]*)/)) {
-        return (RegExp.$2);
-    }
-    return ("");
+function ip6(input) {
+    if (!/^[0-9a-fA-F:]+$/.test(input) || input.indexOf(":") == -1)
+        throw new Error("Invalid IPv6 address");
+    return input;
 }
 
-function getDefaultGateway6()
-{
-    if (run("netsh interface ipv6 show route").match(/::\/0 *([0-9]+ *[0-9a-f:]+)/)) {
-        return (RegExp.$1);
-    }
-    return ("");
+function address(input) {
+    return input.indexOf(":") == -1 ? ip4(input) : ip6(input);
 }
 
-if (!String.prototype.trim) {
-    String.prototype.trim = function () {
-        return this.replace(/^[\s\uFEFF\xA0]+|[\s\uFEFF\xA0]+$/g, '');
-    };
+function prefix6(input) {
+    var parts = input.split("/");
+    if (parts.length != 2) throw new Error("Invalid IPv6 prefix");
+    return ip6(parts[0]) + "/" + integer(parts[1], 0, 128);
 }
 
-// --------------------------------------------------------------
-// Script starts here
-// --------------------------------------------------------------
-
-// Ensure that output of commands is in a known encoding for consistent
-// logging.
-run_silent("chcp 65001");
-
-if (env("LOG2FILE")) {
-	var fs = WScript.CreateObject("Scripting.FileSystemObject");
-	var tmpdir = fs.GetSpecialFolder(2)+"\\";
-	var log = fs.OpenTextFile(tmpdir + "vpnc.log", 8, true);
-}
-
-switch (env("reason")) {
-case "pre-init":
-    break;
-case "connect":
-    if (env("CISCO_BANNER")) {
-        echo(INFO, "--------------------- BANNER ---------------------");
-        echo(INFO, env("CISCO_BANNER"));
-        echo(INFO, "------------------- BANNER end -------------------");
-    }
-
-    var gw4 = getDefaultGateway4();
-    var gw6 = getDefaultGateway6();
-
-    // Use INTERNAL_IP4_ADDRESS as the "gateway" address for the
-    // VPN tunnel connection. As noted in the OpenConnect source,
-    // "It's a tunnel; having a gateway is meaningless." Setting
-    // the gateway to match the INTERNAL_IP4_ADDRESS seems like
-    // the simplest way to behave correctly in all cases,
-    // including when the INTERNAL_IP4_NETMASK is /0 or /32.
-    var internal_ip4_netmask = env("INTERNAL_IP4_NETMASK") || "255.255.255.255";
-    var internal_gw = env("INTERNAL_IP4_ADDRESS");
-
-    echo(INFO, "Legacy IP Internet gateway: " + gw4);
-    echo(INFO, "IPv6 Internet gateway     : " + gw6);
-    echo(INFO, "VPN Interface Identifiers : \"" + env("TUNDEV") + "\" / " + env("TUNIDX"));
-    echo(INFO, "Public VPN Gateway Address: " + env("VPNGATEWAY"));
-    echo(INFO, "Internal Legacy IP Address: " + env("INTERNAL_IP4_ADDRESS"));
-    echo(INFO, "Internal Legacy IP Netmask: " + internal_ip4_netmask);
-
-
-    if (env("INTERNAL_IP4_MTU")) {
-        echo(INFO, "MTU: " + env("INTERNAL_IP4_MTU"));
-        run("netsh interface ipv4 set subinterface " + env("TUNIDX") +
-            " mtu=" + env("INTERNAL_IP4_MTU") + " store=active");
-
-        if (env("INTERNAL_IP6_ADDRESS")) {
-            run("netsh interface ipv6 set subinterface " + env("TUNIDX") +
-                " mtu=" + env("INTERNAL_IP4_MTU") + " store=active");
+function maskLength(mask) {
+    var parts = ip4(mask).split(".");
+    var length = 0, ended = false;
+    for (var i = 0; i < 4; i++) {
+        for (var bit = 7; bit >= 0; bit--) {
+            if ((Number(parts[i]) & (1 << bit)) != 0) {
+                if (ended) throw new Error("Non-contiguous IPv4 mask");
+                length++;
+            } else ended = true;
         }
     }
+    return length;
+}
 
-    // Add explicit route for the VPN gateway to avoid routing loops
-    var vpngw = env("VPNGATEWAY");
-    if (vpngw.match(/:/g)) {
-	    echo(INFO, "Configuring explicit route to IPv6 VPN gateway " + vpngw);
-	    run("netsh interface ipv6 add route " + vpngw + "/128 " + gw6);
+function prefix4(network, mask) {
+    var parts = ip4(network).split(".");
+    var masks = ip4(mask).split(".");
+    for (var i = 0; i < 4; i++) parts[i] = Number(parts[i]) & Number(masks[i]);
+    return parts.join(".") + "/" + maskLength(mask);
+}
+
+function count(name) {
+    return env(name) ? Number(integer(env(name), 0, 4096)) : 0;
+}
+
+var index, internal4, internal6, netmask;
+
+function route(prefix, nextHop, remove) {
+    var selector = "Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop | Where-Object { " +
+        "$_.InterfaceIndex -eq " + index + " -and $_.DestinationPrefix -eq '" + prefix + "'";
+    selector += " -and $_.NextHop -eq '" + (nextHop || "::") + "'";
+    selector += " }";
+    if (remove) {
+        ps(selector + " | Remove-NetRoute -Confirm:$false -ErrorAction Stop");
     } else {
-	    echo(INFO, "Configuring explicit route to IPv4 VPN gateway " + vpngw);
-	    run("route add " + vpngw + " mask 255.255.255.255 " + gw4);
+        ps("if (-not @(" + selector + ").Count) { New-NetRoute -PolicyStore ActiveStore -InterfaceIndex " +
+            index + " -DestinationPrefix '" + prefix + "' -NextHop '" + (nextHop || "::") +
+            "' -RouteMetric 1 -ErrorAction Stop | Out-Null }");
     }
-    echo(INFO, "done.");
+}
 
-    echo(INFO, "Configuring \"" + env("TUNDEV") + "\" / " + env("TUNIDX") + " interface for Legacy IP...");
+function physicalRoute(prefix, remote) {
+    // Only hardware adapters qualify; never use this or another Wintun as the
+    // physical gateway when a different process already owns full routing.
+    // Prefer the best physical path for the actual remote, including on-link
+    // LAN endpoints; otherwise choose the lowest combined-metric default.
+    ps("$physical=@(Get-NetAdapter -Physical -ErrorAction Stop | ForEach-Object { $_.ifIndex }); " +
+        "$best=@(Find-NetRoute -RemoteIPAddress '" + remote + "' -ErrorAction Stop | " +
+        "Where-Object { $_.DestinationPrefix -and $physical -contains $_.InterfaceIndex -and $_.InterfaceIndex -ne " + index + " }); " +
+        "if (-not $best.Count) { $best=@(Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop | " +
+        "Where-Object { $physical -contains $_.InterfaceIndex -and $_.DestinationPrefix -eq '" +
+        (remote.indexOf(":") == -1 ? "0.0.0.0/0" : "::/0") + "' } | " +
+        "Sort-Object @{Expression={ $_.RouteMetric + (Get-NetIPInterface -InterfaceIndex $_.InterfaceIndex " +
+        "-AddressFamily $_.AddressFamily -ErrorAction Stop).InterfaceMetric }}) }; " +
+        "if (-not $best.Count) { throw 'No physical gateway is available for the VPN bypass' }; " +
+        "$best=$best[0]; $existing=@(Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop | Where-Object { " +
+        "$_.DestinationPrefix -eq '" + prefix + "' -and $_.InterfaceIndex -eq $best.InterfaceIndex -and $_.NextHop -eq $best.NextHop }); " +
+        "if (-not $existing.Count) { try { New-NetRoute -PolicyStore ActiveStore -DestinationPrefix '" + prefix +
+        "' -InterfaceIndex $best.InterfaceIndex -NextHop $best.NextHop -RouteMetric 1 -ErrorAction Stop | Out-Null } catch { " +
+        // Another window can create the same bypass between lookup and add.
+        // Only accept that race when the exact desired physical tuple exists.
+        "$existing=@(Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop | Where-Object { $_.DestinationPrefix -eq '" + prefix +
+        "' -and $_.InterfaceIndex -eq $best.InterfaceIndex -and $_.NextHop -eq $best.NextHop }); if (-not $existing.Count) { throw } } }");
+}
 
-    if (!env("CISCO_SPLIT_INC") && REDIRECT_GATEWAY_METHOD != 2) {
-        // Interface metric must be set to 1 in order to add a route with metric 1 since Windows Vista
-        run("netsh interface ip set interface " + env("TUNIDX") + " metric=1 store=active");
+function bypass() {
+    if (!env("VPNGATEWAY")) throw new Error("VPNGATEWAY is required to protect endpoint reachability");
+    var gateway = address(env("VPNGATEWAY"));
+    physicalRoute(gateway + (gateway.indexOf(":") == -1 ? "/32" : "/128"), gateway);
+}
+
+function clearDns() {
+    ps("Set-DnsClientServerAddress -InterfaceIndex " + index + " -ResetServerAddresses -ErrorAction Stop");
+    run("netsh interface ipv4 set winsservers " + index + " source=static address=none");
+    // Empty suffix works on Set-DnsClient; there is no
+    // -ResetConnectionSpecificSuffix parameter in Windows PowerShell.
+    ps("Set-DnsClient -InterfaceIndex " + index + " -ConnectionSpecificSuffix '' -ErrorAction Stop");
+}
+
+function tunnelRoutes(remove) {
+    var n4 = count("CISCO_SPLIT_INC");
+    if (n4 > 0) {
+        for (var i = 0; i < n4; i++)
+            route(prefix4(env("CISCO_SPLIT_INC_" + i + "_ADDR"), env("CISCO_SPLIT_INC_" + i + "_MASK")), internal4, remove);
+    } else route("0.0.0.0/0", internal4, remove);
+    if (!internal6) return;
+    if (env("INTERNAL_IP6_NETMASK")) {
+        var prefix = prefix6(env("INTERNAL_IP6_NETMASK"));
+        if (!/\/128$/.test(prefix)) route(prefix, null, remove);
     }
+    var n6 = count("CISCO_IPV6_SPLIT_INC");
+    if (n6 > 0) {
+        for (var i = 0; i < n6; i++)
+            route(ip6(env("CISCO_IPV6_SPLIT_INC_" + i + "_ADDR")) + "/" +
+                integer(env("CISCO_IPV6_SPLIT_INC_" + i + "_MASKLEN"), 0, 128), null, remove);
+    } else route("2000::/3", "fe80::8", remove);
+}
 
-    if (env("CISCO_SPLIT_INC") || REDIRECT_GATEWAY_METHOD > 0) {
-        run("netsh interface ip set address " + env("TUNIDX") + " static " +
-            env("INTERNAL_IP4_ADDRESS") + " " + internal_ip4_netmask + " store=active");
-    } else {
-        // The default route will be added automatically
-        run("netsh interface ip set address " + env("TUNIDX") + " static " +
-            env("INTERNAL_IP4_ADDRESS") + " " + internal_ip4_netmask + " " + internal_gw +
-            " gwmetric=1 store=active");
+function configure() {
+    maskLength(netmask); // Validate before passing a netmask to netsh.
+    if (!validateOnly && env("CISCO_BANNER")) WScript.Echo(env("CISCO_BANNER"));
+    bypass(); // Must be present BEFORE adding portal routes or any default.
+    if (env("INTERNAL_IP4_MTU") && env("INTERNAL_IP4_MTU") != "0") {
+        var mtu = integer(env("INTERNAL_IP4_MTU"), 576, 9000);
+        run("netsh interface ipv4 set subinterface " + index + " mtu=" + mtu + " store=active");
+        if (internal6) run("netsh interface ipv6 set subinterface " + index + " mtu=" + mtu + " store=active");
     }
-
-    run("netsh interface ipv4 delete winsservers " + env("TUNIDX") + " all");
+    // A portal default needs a lower combined route/interface metric than
+    // the physical default. Split includes do not require a global preference.
+    if (count("CISCO_SPLIT_INC") == 0)
+        run("netsh interface ipv4 set interface " + index + " metric=1 store=active");
+    if (internal6 && count("CISCO_IPV6_SPLIT_INC") == 0)
+        run("netsh interface ipv6 set interface " + index + " metric=1 store=active");
+    // Never set an interface gateway implicitly: explicit routes below honor
+    // portal split includes rather than accidentally creating a global 0/0.
+    run("netsh interface ip set address " + index + " static " + internal4 + " " + netmask + " store=active");
+    if (internal6)
+        run("netsh interface ipv6 set address " + index + " " + internal6 + " store=active");
+    tunnelRoutes(false);
+    for (var i = 0; i < count("CISCO_SPLIT_EXC"); i++) {
+        var network = ip4(env("CISCO_SPLIT_EXC_" + i + "_ADDR"));
+        physicalRoute(prefix4(network, env("CISCO_SPLIT_EXC_" + i + "_MASK")), network);
+    }
+    for (var i = 0; i < count("CISCO_IPV6_SPLIT_EXC"); i++) {
+        var network = ip6(env("CISCO_IPV6_SPLIT_EXC_" + i + "_ADDR"));
+        physicalRoute(network + "/" + integer(env("CISCO_IPV6_SPLIT_EXC_" + i + "_MASKLEN"), 0, 128), network);
+    }
+    clearDns();
     if (env("INTERNAL_IP4_NBNS")) {
-        var wins = env("INTERNAL_IP4_NBNS").split(/ /);
-        for (var i = 0; i < wins.length; i++) {
-            run("netsh interface ipv4 add winsservers " + env("TUNIDX") + " " + wins[i]);
-        }
-        echo(INFO, "Configured " + wins.length + " WINS servers: " + wins.join(" "));
+        var wins = env("INTERNAL_IP4_NBNS").split(/\s+/);
+        for (var i = 0; i < wins.length; i++) if (wins[i])
+            run("netsh interface ipv4 add winsservers " + index + " " + ip4(wins[i]));
     }
-
-    run("netsh interface ipv4 delete dnsservers " + env("TUNIDX") + " all");
-    run("netsh interface ipv6 delete dnsservers " + env("TUNIDX") + " all");
     if (env("INTERNAL_IP4_DNS")) {
-        var dns = env("INTERNAL_IP4_DNS").split(/ /);
-        for (var i = 0; i < dns.length; i++) {
-            var protocol = dns[i].indexOf(":") !== -1 ? "ipv6" : "ipv4";
-            // With 'validate=yes' (the default on newer Windows versions), Windows will try to
-            // connect to the DNS server, time out after ~10 seconds, and print a warning, but
-            // nevertheless add the specified server. Adding 'validate=no' is thus NECESSARY.
-            // We know that Windows 7 supports/requires the 'validate=no' flag (see #52). If
-            // someone using an older version of Windows that errors out on the unknown flag
-            // really wants us to support it, we'll need to figure out how to distinguish it.
-            run("netsh interface " + protocol + " add dnsservers " + env("TUNIDX") + " " + dns[i]
-               + " validate=no");
+        var dns = env("INTERNAL_IP4_DNS").split(/\s+/);
+        for (var i = 0; i < dns.length; i++) if (dns[i]) {
+            var server = address(dns[i]);
+            run("netsh interface " + (server.indexOf(":") == -1 ? "ipv4" : "ipv6") +
+                " add dnsservers " + index + " " + server + " validate=no");
         }
-        echo(INFO, "Configured " + dns.length + " DNS servers: " + dns.join(" "));
     }
     if (env("CISCO_DEF_DOMAIN")) {
         var domain = env("CISCO_DEF_DOMAIN").replace(/\.$/, "");
+        if (domain.length > 253 || !/^[A-Za-z0-9.-]+$/.test(domain)) throw new Error("Invalid VPN DNS suffix");
         var labels = domain.split(".");
-        var validDomain = domain.length > 0 && domain.length <= 253;
-        for (var i = 0; i < labels.length; i++) {
-            if (labels[i].length > 63 || !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(labels[i])) {
-                validDomain = false;
-            }
-        }
-        if (validDomain) {
-            run("powershell.exe -NoLogo -NoProfile -NonInteractive -Command Set-DnsClient -InterfaceIndex " +
-                env("TUNIDX") + " -ConnectionSpecificSuffix " + domain + " -ErrorAction Stop");
-            echo(INFO, "Configured connection-specific DNS suffix: " + domain);
-        } else {
-            echo(ERROR, "VPN DNS suffix contains unsupported characters; it was not configured.");
-            accumulatedExitCode++;
-        }
+        for (var i = 0; i < labels.length; i++)
+            if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(labels[i])) throw new Error("Invalid VPN DNS suffix label");
+        ps("Set-DnsClient -InterfaceIndex " + index + " -ConnectionSpecificSuffix '" + domain + "' -ErrorAction Stop");
     }
-    echo(INFO, "done.");
-
-    // Add internal network routes
-    echo(INFO, "Configuring Legacy IP networks:");
-    if (env("CISCO_SPLIT_INC")) {
-        for (var i = 0 ; i < parseInt(env("CISCO_SPLIT_INC")); i++) {
-            var network = env("CISCO_SPLIT_INC_" + i + "_ADDR");
-            var netmask = env("CISCO_SPLIT_INC_" + i + "_MASK");
-            var netmasklen = env("CISCO_SPLIT_INC_" + i + "_MASKLEN");
-            run("route add " + network + " mask " + netmask +
-                " " + internal_gw + " if " + env("TUNIDX"));
-            echo(INFO, "Configured Legacy IP split-include route: " + network + "/" + netmasklen);
-        }
-    } else if (REDIRECT_GATEWAY_METHOD == 1) {
-        run("route add 0.0.0.0 mask 0.0.0.0 " + internal_gw + " metric 1");
-        echo(INFO, "Configured Legacy IP default route.");
-    } else if (REDIRECT_GATEWAY_METHOD == 2) {
-        run("route add 0.0.0.0 mask 128.0.0.0 " + internal_gw);
-        run("route add 128.0.0.0 mask 128.0.0.0 " + internal_gw);
-        echo(INFO, "Configured Legacy IP default route pair (0.0.0.0/1, 128.0.0.0/1)");
-    }
-
-    // Add excluded routes
-    if (env("CISCO_SPLIT_EXC")) {
-        for (var i = 0 ; i < parseInt(env("CISCO_SPLIT_EXC")); i++) {
-            var network = env("CISCO_SPLIT_EXC_" + i + "_ADDR");
-            var netmask = env("CISCO_SPLIT_EXC_" + i + "_MASK");
-            var netmasklen = env("CISCO_SPLIT_EXC_" + i + "_MASKLEN");
-            run("route add " + network + " mask " + netmask + " " + gw4);
-            echo(INFO, "Configured Legacy IP split-exclude route: " + network + "/" + netmasklen);
-        }
-    }
-    echo(INFO, "Legacy IP route configuration done.");
-
-    if (env("INTERNAL_IP6_ADDRESS")) {
-        echo(INFO, "Configuring \"" + env("TUNDEV") + "\" / " + env("TUNIDX") + " interface for IPv6...");
-
-        run("netsh interface ipv6 set address " + env("TUNIDX") + " " + env("INTERNAL_IP6_ADDRESS") + " store=active");
-
-        echo(INFO, "done.");
-
-        // Add internal network routes
-        echo(INFO, "Configuring IPv6 networks:");
-        if (env("INTERNAL_IP6_NETMASK") && !env("INTERNAL_IP6_NETMASK").match("/128$")) {
-            run("netsh interface ipv6 add route " + env("INTERNAL_IP6_NETMASK") +
-                " " + env("TUNIDX") + " store=active");
-        }
-
-        if (env("CISCO_IPV6_SPLIT_INC")) {
-            for (var i = 0 ; i < parseInt(env("CISCO_IPV6_SPLIT_INC")); i++) {
-                var network = env("CISCO_IPV6_SPLIT_INC_" + i + "_ADDR");
-                var netmasklen = env("CISCO_IPV6_SPLIT_INC_" + i + "_MASKLEN");
-                run("netsh interface ipv6 add route " + network + "/" +
-                    netmasklen + " " + env("TUNIDX") + " store=active")
-                echo(INFO, "Configured IPv6 split-include route: " + network + "/" + netmasklen);
-            }
-        } else {
-            echo(INFO, "Setting default IPv6 route through VPN.");
-            // We need to use the gateway address fe80::8 below, as this is how the TAP device on Windows provides a tunnel
-            run("netsh interface ipv6 add route 2000::/3 " + env("TUNIDX") + " fe80::8 store=active");
-        }
-
-        if (env("CISCO_IPV6_SPLIT_EXC")) {
-            for (var i = 0 ; i < parseInt(env("CISCO_IPV6_SPLIT_EXC")); i++) {
-                var network = env("CISCO_IPV6_SPLIT_EXC_" + i + "_ADDR");
-                var netmasklen = env("CISCO_IPV6_SPLIT_EXC_" + i + "_MASKLEN");
-                if (gw6) {
-                    run("netsh interface ipv6 add route " + network + "/" + netmasklen +
-                        " " + gw6 + " store=active");
-                    echo(INFO, "Configured IPv6 split-exclude route: " + network + "/" + netmasklen);
-                } else {
-                    echo(ERROR, "Could not determine the physical IPv6 gateway for split-exclude route " + network + "/" + netmasklen);
-                    accumulatedExitCode++;
-                }
-            }
-        }
-
-        echo(INFO, "IPv6 route configuration done.");
-    }
-
-    break;
-case "disconnect":
-    echo(INFO, "Deconfiguring \"" + env("TUNDEV") + "\" / " + env("TUNIDX") + " interface...");
-
-    // Delete explicit route for the VPN gateway
-    var vpngw = env("VPNGATEWAY");
-    if (vpngw.match(/:/g)) {
-        echo(INFO, "Removing explicit route to IPv6 VPN gateway " + vpngw);
-        run("netsh interface ipv6 delete route " + vpngw + "/128 " + getDefaultGateway6());
-    } else {
-        echo(INFO, "Removing explicit route to IPv4 VPN gateway " + vpngw);
-        run("route delete " + vpngw + " mask 255.255.255.255");
-    }
-
-    // Delete address
-    echo(INFO, "Removing" + (env("INTERNAL_IP6_ADDRESS") ? " IPv6 and" : "") + " Legacy IP addresses");
-    run("netsh interface ipv4 delete address " + env("TUNIDX") + " " +
-        env("INTERNAL_IP4_ADDRESS") + " gateway=all");
-    if (env("INTERNAL_IP6_ADDRESS")) {
-        run("netsh interface ipv6 delete address " + env("TUNIDX") + " " + env("INTERNAL_IP6_ADDRESS") + " store=active");
-
-        if (env("INTERNAL_IP6_NETMASK") && !env("INTERNAL_IP6_NETMASK").match("/128$")) {
-            run("netsh interface ipv6 delete route " + env("INTERNAL_IP6_NETMASK") +
-                " " + env("TUNIDX") + " store=active");
-        }
-
-        if (env("CISCO_IPV6_SPLIT_INC")) {
-            for (var i = 0 ; i < parseInt(env("CISCO_IPV6_SPLIT_INC")); i++) {
-                var network = env("CISCO_IPV6_SPLIT_INC_" + i + "_ADDR");
-                var netmasklen = env("CISCO_IPV6_SPLIT_INC_" + i + "_MASKLEN");
-                run("netsh interface ipv6 delete route " + network + "/" + netmasklen +
-                    " " + env("TUNIDX") + " store=active");
-            }
-        } else {
-            echo(INFO, "Removing default IPv6 route through VPN.");
-            run("netsh interface ipv6 delete route 2000::/3 " + env("TUNIDX"));
-        }
-
-        if (env("CISCO_IPV6_SPLIT_EXC")) {
-            var gw6 = getDefaultGateway6();
-            for (var i = 0 ; i < parseInt(env("CISCO_IPV6_SPLIT_EXC")); i++) {
-                var network = env("CISCO_IPV6_SPLIT_EXC_" + i + "_ADDR");
-                var netmasklen = env("CISCO_IPV6_SPLIT_EXC_" + i + "_MASKLEN");
-                if (gw6) {
-                    run("netsh interface ipv6 delete route " + network + "/" + netmasklen +
-                        " " + gw6 + " store=active");
-                } else {
-                    echo(ERROR, "Could not determine the physical IPv6 gateway to remove split-exclude route " + network + "/" + netmasklen);
-                    accumulatedExitCode++;
-                }
-            }
-        }
-    }
-
-    if (env("CISCO_DEF_DOMAIN")) {
-        run("powershell.exe -NoLogo -NoProfile -NonInteractive -Command Set-DnsClient -InterfaceIndex " +
-            env("TUNIDX") + " -ResetConnectionSpecificSuffix -ErrorAction Stop");
-    }
-
-    // Delete Legacy IP split-exclude routes
-    if (env("CISCO_SPLIT_EXC")) {
-        echo(INFO, "Removing Legacy IP split-exclude routes");
-        for (var i = 0 ; i < parseInt(env("CISCO_SPLIT_EXC")); i++) {
-            var network = env("CISCO_SPLIT_EXC_" + i + "_ADDR");
-            var netmask = env("CISCO_SPLIT_EXC_" + i + "_MASK");
-            var netmasklen = env("CISCO_SPLIT_EXC_" + i + "_MASKLEN");
-            run("route delete " + network + " mask " + netmask );
-        }
-    }
-
-    echo(INFO, "done.");
 }
 
-if (env("LOG2FILE")) {
-	log.Close();
+function cleanup() {
+    // No global route delete, and no physical bypass delete. Remove only the
+    // routes described by this session snapshot on this session's interface.
+    // Idempotence permits cleanup after partial setup and failed rollback.
+    // Setup validates every input before issuing its first command. A snapshot
+    // that fails that validation cannot have installed any tunnel routes; still
+    // allow idempotent DNS/address cleanup so an initial error can release its
+    // ownership lease. Never swallow an actual deletion/PowerShell failure.
+    var valid = true;
+    validateOnly = true;
+    try { configure(); } catch (error) { valid = false; }
+    validateOnly = false;
+    if (valid) tunnelRoutes(true);
+    clearDns(); // Always clear both DNS families and suffix on downgrade/exit.
+    ps("Get-NetIPAddress -ErrorAction Stop | Where-Object { $_.InterfaceIndex -eq " + index +
+        " -and $_.IPAddress -eq '" + internal4 + "' } | Remove-NetIPAddress -Confirm:$false -ErrorAction Stop");
+    if (internal6)
+        ps("Get-NetIPAddress -ErrorAction Stop | Where-Object { $_.InterfaceIndex -eq " + index +
+            " -and $_.IPAddress -eq '" + internal6 + "' } | Remove-NetIPAddress -Confirm:$false -ErrorAction Stop");
 }
 
+try {
+    var reason = env("reason");
+    if (reason == "connect" || reason == "reconnect" || reason == "disconnect" || reason == "host-disconnect" || reason == "bypass") {
+        index = integer(env("TUNIDX"), 1, 4294967295);
+        if (reason == "bypass") bypass();
+        else {
+            internal4 = ip4(env("INTERNAL_IP4_ADDRESS"));
+            netmask = ip4(env("INTERNAL_IP4_NETMASK") || "255.255.255.255");
+            internal6 = env("INTERNAL_IP6_ADDRESS") ? ip6(env("INTERNAL_IP6_ADDRESS")) : "";
+            if (reason == "disconnect") cleanup();
+            else if (reason == "host-disconnect") {
+                clearDns();
+                ps("Get-NetIPAddress -ErrorAction Stop | Where-Object { $_.InterfaceIndex -eq " + index +
+                    " -and $_.IPAddress -eq '" + internal4 + "' } | Remove-NetIPAddress -Confirm:$false -ErrorAction Stop");
+            } else {
+                // Validate the complete portal plan (including late DNS and
+                // suffix inputs) without running even the endpoint command.
+                validateOnly = true;
+                configure();
+                validateOnly = false;
+                configure();
+            }
+        }
+    }
+} catch (error) {
+    accumulatedExitCode = 1;
+    WScript.Echo("VPN network configuration failed: " + error.message);
+}
 WScript.Quit(accumulatedExitCode);

@@ -10,6 +10,7 @@ use gpapi::service::{
   },
   vpn_state::VpnState,
 };
+use gpapi::session::desktop::tunnel::{TunnelPhase, TunnelTransport};
 use tokio::{
   io::AsyncReadExt,
   net::{TcpStream, windows::named_pipe::NamedPipeClient},
@@ -23,6 +24,8 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+const HOSTS_PREFIX: &str = "GPCLIENT_HOSTS:";
 
 pub(crate) async fn connect(
   request: gpapi::service::request::ConnectRequest,
@@ -93,6 +96,34 @@ pub(crate) async fn connect(
 
   let cancellation_token = cancellation;
   let mut cancellation = Box::pin(cancellation_token.cancelled());
+  // Read stdin on a detached OS thread rather than tokio::io::stdin(). On Windows,
+  // tokio::io::stdin() runs inside the runtime's blocking pool, and dropping the
+  // runtime after VPN disconnect hangs indefinitely while the UI keeps the pipe open.
+  let (host_updates_tx, mut host_updates) = tokio::sync::mpsc::unbounded_channel::<std::io::Result<String>>();
+  std::thread::spawn(move || {
+    use std::io::BufRead;
+    let stdin = std::io::stdin();
+    let mut reader = std::io::BufReader::new(stdin.lock());
+    loop {
+      let mut line = String::new();
+      match reader.read_line(&mut line) {
+        Ok(0) => break,
+        Ok(_) => {
+          if host_updates_tx.send(Ok(line)).is_err() {
+            break;
+          }
+        }
+        Err(error) => {
+          let _ = host_updates_tx.send(Err(error));
+          break;
+        }
+      }
+    }
+  });
+  let mut host_updates_open = true;
+  let mut hosts_request_ids = std::collections::HashSet::new();
+  let mut tunnel_observed = false;
+  let mut last_tunnel_phase = None;
   let mut disconnect_id = None;
   let mut disconnect_acknowledged = false;
   let mut disconnected = false;
@@ -109,6 +140,25 @@ pub(crate) async fn connect(
           },
         ).await?;
         disconnect_id = Some(id);
+      }
+      line = host_updates.recv(), if host_updates_open => {
+        let Some(line) = line else {
+          host_updates_open = false;
+          continue;
+        };
+        let line = line.context("Could not read the host route update")?;
+        let Some(payload) = line.trim_end().strip_prefix(HOSTS_PREFIX) else { continue };
+        let hosts: Vec<String> = serde_json::from_str(payload).context("The host route update is invalid")?;
+        let id = Uuid::new_v4();
+        send_client_message(
+          &mut socket,
+          &mut noise,
+          &ClientMessage::Request {
+            id,
+            request: WsRequest::SetTunnelHosts { hosts },
+          },
+        ).await?;
+        hosts_request_ids.insert(id);
       }
       frame = socket.next() => {
         let Some(frame) = frame else {
@@ -131,11 +181,34 @@ pub(crate) async fn connect(
                 ServiceResult::Rejected(reason) => bail!("Windows gpservice rejected disconnect: {}", reason.message()),
                 other => bail!("Windows gpservice returned an unexpected disconnect result: {other:?}"),
               },
+              ServerMessage::Reply { id, result } if hosts_request_ids.remove(&id) => match result {
+                ServiceResult::TunnelHosts { hosts } => {
+                  println!("GPCLIENT_HOSTS_APPLIED:{}", serde_json::to_string(&hosts).unwrap_or_else(|_| "[]".to_owned()));
+                }
+                ServiceResult::Rejected(reason) => println!("GPCLIENT_HOSTS_REJECTED:{}", reason.message()),
+                other => println!("GPCLIENT_HOSTS_REJECTED:unexpected service result: {other:?}"),
+              },
+              ServerMessage::Event { event: WsEvent::TunnelState(Some(tunnel)), .. } => {
+                tunnel_observed = true;
+                let phase = reported_tunnel_phase(tunnel.phase, tunnel.transport);
+                if last_tunnel_phase != Some(phase) {
+                  println!("GPCLIENT_TUNNEL_PHASE:{phase}");
+                  last_tunnel_phase = Some(phase);
+                }
+                if tunnel.phase == TunnelPhase::Ended {
+                  disconnected = true;
+                  if disconnect_id.is_none() {
+                    bail!("VPN transport ended unexpectedly; reconnect the session");
+                  }
+                }
+              }
               ServerMessage::Event { event: WsEvent::VpnState(state), .. } => {
                 match state {
                   VpnState::Connecting(_) => println!("VPN is connecting"),
                   VpnState::Connected(info) => {
-                    println!("VPN session info: connected to {} via {}", info.info().portal(), info.info().gateway());
+                    if !tunnel_observed {
+                      println!("VPN session info: connected to {} via {}", info.info().portal(), info.info().gateway());
+                    }
                   }
                   VpnState::Disconnecting => println!("VPN is disconnecting"),
                   VpnState::Disconnected => {
@@ -167,6 +240,44 @@ pub(crate) async fn connect(
     }
     if disconnect_id.is_some() && disconnected && disconnect_acknowledged {
       return Ok(());
+    }
+  }
+}
+
+fn reported_tunnel_phase(phase: TunnelPhase, transport: TunnelTransport) -> &'static str {
+  match phase {
+    TunnelPhase::Establishing => "establishing",
+    TunnelPhase::Connected if transport == TunnelTransport::Unavailable => "reconnecting",
+    TunnelPhase::Connected => "connected",
+    TunnelPhase::Reconnecting => "reconnecting",
+    TunnelPhase::Ended => "ended",
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn ended_transport_is_reported_even_before_lifecycle_disconnect() {
+    assert_eq!(
+      reported_tunnel_phase(TunnelPhase::Ended, TunnelTransport::Unavailable),
+      "ended"
+    );
+  }
+
+  #[test]
+  fn unavailable_transport_never_reports_connected() {
+    assert_eq!(
+      reported_tunnel_phase(TunnelPhase::Connected, TunnelTransport::Unavailable),
+      "reconnecting"
+    );
+  }
+
+  #[test]
+  fn recovered_transport_reports_connected() {
+    for transport in [TunnelTransport::SslTls, TunnelTransport::IpsecEsp] {
+      assert_eq!(reported_tunnel_phase(TunnelPhase::Connected, transport), "connected");
     }
   }
 }
