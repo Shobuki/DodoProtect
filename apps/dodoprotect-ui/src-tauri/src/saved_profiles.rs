@@ -40,6 +40,16 @@ pub fn list_profiles() -> Result<Vec<SavedProfile>, String> {
   Ok(profiles)
 }
 
+pub fn find_profile(profile_id: &str) -> Result<SavedProfile, String> {
+  let _guard = PROFILE_STORE_LOCK
+    .lock()
+    .map_err(|_| "Saved connection storage is unavailable".to_owned())?;
+  read_profiles()?
+    .into_iter()
+    .find(|profile| profile.id == profile_id)
+    .ok_or_else(|| "That saved connection no longer exists".to_owned())
+}
+
 pub fn save_profile(
   name: String,
   portal: String,

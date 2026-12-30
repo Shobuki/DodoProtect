@@ -1,3 +1,8 @@
+use std::sync::{
+  Arc,
+  atomic::{AtomicBool, Ordering},
+};
+
 use anyhow::{Context, bail};
 use common::constants::gp_service_windows_credential_pipe;
 use futures_util::{SinkExt, StreamExt};
@@ -27,9 +32,54 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 const HOSTS_PREFIX: &str = "GPCLIENT_HOSTS:";
 
+/// Outcome marker for a broker connection attempt. `established` lets a caller
+/// distinguish an invalid resume cookie from a tunnel that actually connected
+/// and later dropped, so a live session is never silently restarted.
+#[derive(Debug)]
+pub(crate) struct ServiceConnectError {
+  request_started: bool,
+  established: bool,
+  error: anyhow::Error,
+}
+
+impl ServiceConnectError {
+  /// A cached session may fall back to a fresh login only after the broker
+  /// accepted the session and the tunnel never came up.
+  pub(crate) fn should_fallback(&self) -> bool {
+    self.request_started && !self.established
+  }
+}
+
+impl std::fmt::Display for ServiceConnectError {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(formatter, "{}", self.error)
+  }
+}
+
+impl std::error::Error for ServiceConnectError {}
+
 pub(crate) async fn connect(
   request: gpapi::service::request::ConnectRequest,
   cancellation: CancellationToken,
+) -> anyhow::Result<()> {
+  let request_started = Arc::new(AtomicBool::new(false));
+  let established = Arc::new(AtomicBool::new(false));
+  let result = connect_inner(request, cancellation, &request_started, &established).await;
+  match result {
+    Ok(()) => Ok(()),
+    Err(error) => Err(anyhow::Error::new(ServiceConnectError {
+      request_started: request_started.load(Ordering::Acquire),
+      established: established.load(Ordering::Acquire),
+      error,
+    })),
+  }
+}
+
+async fn connect_inner(
+  request: gpapi::service::request::ConnectRequest,
+  cancellation: CancellationToken,
+  request_started: &AtomicBool,
+  established: &AtomicBool,
 ) -> anyhow::Result<()> {
   let (_pipe, credential) = read_credential().await?;
   anyhow::ensure!(
@@ -92,6 +142,7 @@ pub(crate) async fn connect(
     },
   )
   .await?;
+  request_started.store(true, Ordering::Release);
   println!("VPN request sent to Windows gpservice");
 
   let cancellation_token = cancellation;
@@ -100,27 +151,8 @@ pub(crate) async fn connect(
   // tokio::io::stdin() runs inside the runtime's blocking pool, and dropping the
   // runtime after VPN disconnect hangs indefinitely while the UI keeps the pipe open.
   let (host_updates_tx, mut host_updates) = tokio::sync::mpsc::unbounded_channel::<std::io::Result<String>>();
-  std::thread::spawn(move || {
-    use std::io::BufRead;
-    let stdin = std::io::stdin();
-    let mut reader = std::io::BufReader::new(stdin.lock());
-    loop {
-      let mut line = String::new();
-      match reader.read_line(&mut line) {
-        Ok(0) => break,
-        Ok(_) => {
-          if host_updates_tx.send(Ok(line)).is_err() {
-            break;
-          }
-        }
-        Err(error) => {
-          let _ = host_updates_tx.send(Err(error));
-          break;
-        }
-      }
-    }
-  });
-  let mut host_updates_open = true;
+  let mut host_updates_tx = Some(host_updates_tx);
+  let mut host_updates_open = false;
   let mut hosts_request_ids = std::collections::HashSet::new();
   let mut tunnel_observed = false;
   let mut last_tunnel_phase = None;
@@ -190,22 +222,25 @@ pub(crate) async fn connect(
               },
               ServerMessage::Event { event: WsEvent::TunnelState(Some(tunnel)), .. } => {
                 tunnel_observed = true;
+                if tunnel.phase == TunnelPhase::Connected {
+                  established.store(true, Ordering::Release);
+                  start_host_updates_reader(&mut host_updates_tx, &mut host_updates_open);
+                }
                 let phase = reported_tunnel_phase(tunnel.phase, tunnel.transport);
                 if last_tunnel_phase != Some(phase) {
                   println!("GPCLIENT_TUNNEL_PHASE:{phase}");
                   last_tunnel_phase = Some(phase);
                 }
-                if tunnel.phase == TunnelPhase::Ended {
-                  disconnected = true;
-                  if disconnect_id.is_none() {
-                    bail!("VPN transport ended unexpectedly; reconnect the session");
-                  }
-                }
+                // Wait for gpservice's terminal VpnState after TunnelPhase::Ended.
+                // The native worker can finish before the broker has joined it
+                // and released admission for the next connection.
               }
               ServerMessage::Event { event: WsEvent::VpnState(state), .. } => {
                 match state {
                   VpnState::Connecting(_) => println!("VPN is connecting"),
                   VpnState::Connected(info) => {
+                    established.store(true, Ordering::Release);
+                    start_host_updates_reader(&mut host_updates_tx, &mut host_updates_open);
                     if !tunnel_observed {
                       println!("VPN session info: connected to {} via {}", info.info().portal(), info.info().gateway());
                     }
@@ -244,6 +279,39 @@ pub(crate) async fn connect(
   }
 }
 
+fn start_host_updates_reader(
+  sender: &mut Option<tokio::sync::mpsc::UnboundedSender<std::io::Result<String>>>,
+  open: &mut bool,
+) {
+  if *open {
+    return;
+  }
+  let Some(sender) = sender.take() else {
+    return;
+  };
+  *open = true;
+  std::thread::spawn(move || {
+    use std::io::BufRead;
+    let stdin = std::io::stdin();
+    let mut reader = std::io::BufReader::new(stdin.lock());
+    loop {
+      let mut line = String::new();
+      match reader.read_line(&mut line) {
+        Ok(0) => break,
+        Ok(_) => {
+          if sender.send(Ok(line)).is_err() {
+            break;
+          }
+        }
+        Err(error) => {
+          let _ = sender.send(Err(error));
+          break;
+        }
+      }
+    }
+  });
+}
+
 fn reported_tunnel_phase(phase: TunnelPhase, transport: TunnelTransport) -> &'static str {
   match phase {
     TunnelPhase::Establishing => "establishing",
@@ -279,6 +347,19 @@ mod tests {
     for transport in [TunnelTransport::SslTls, TunnelTransport::IpsecEsp] {
       assert_eq!(reported_tunnel_phase(TunnelPhase::Connected, transport), "connected");
     }
+  }
+
+  #[test]
+  fn fallback_requires_a_started_request_that_never_connected() {
+    let error = |request_started, established| ServiceConnectError {
+      request_started,
+      established,
+      error: anyhow::anyhow!("boom"),
+    };
+
+    assert!(error(true, false).should_fallback());
+    assert!(!error(false, false).should_fallback());
+    assert!(!error(true, true).should_fallback());
   }
 }
 

@@ -1033,6 +1033,17 @@ static void gpst_nlb_reapply_network_config(struct openconnect_info *vpninfo,
 				     _("Network configuration callback failed after NLB tunnel-control: %d\n"), ret);
 			return;
 		}
+#ifdef HAVE_ESP
+		/* Blocking network reconfiguration (especially on Windows) can consume
+		 * the entire 5-second ESP grace window before OpenConnect can read the
+		 * gateway's keepalive response. Reset the window and resend a probe. */
+		if (vpninfo->dtls_state == DTLS_SECRET || vpninfo->dtls_state == DTLS_SLEEPING) {
+			time(&vpninfo->new_dtls_started);
+			vpninfo->dtls_need_reconnect = 1;
+			vpninfo->udp_probes_sent = 0;
+			vpninfo->dtls_times.last_tx = 0;
+		}
+#endif
 	}
 	if (vpninfo->reconnected)
 		vpninfo->reconnected(vpninfo->cbdata);

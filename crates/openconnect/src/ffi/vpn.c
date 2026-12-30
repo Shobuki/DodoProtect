@@ -282,7 +282,8 @@ int vpn_connect(const vpn_options *options, vpn_connected_callback callback)
 	}
 	// Essential step
 	vpn_tunnel_event(options->user_data, OC_TUNNEL_NEGOTIATING);
-	if (openconnect_make_cstp_connection(vpninfo) != 0) {
+	result = openconnect_make_cstp_connection(vpninfo);
+	if (result != 0) {
 		ERROR("openconnect_make_cstp_connection failed");
 		goto cleanup;
 	}

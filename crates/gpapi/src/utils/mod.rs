@@ -69,6 +69,7 @@ impl GpError {
 
   pub fn is_authentication_rejection(&self) -> bool {
     matches!(self.status.as_u16(), 401 | 403)
+      || self.reason.trim().eq_ignore_ascii_case("auth-failed-invalid-cookie")
   }
 }
 

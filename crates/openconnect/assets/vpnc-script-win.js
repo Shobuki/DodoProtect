@@ -91,18 +91,8 @@ function count(name) {
 
 var index, internal4, internal6, netmask;
 
-function route(prefix, nextHop, remove) {
-    var selector = "Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop | Where-Object { " +
-        "$_.InterfaceIndex -eq " + index + " -and $_.DestinationPrefix -eq '" + prefix + "'";
-    selector += " -and $_.NextHop -eq '" + (nextHop || "::") + "'";
-    selector += " }";
-    if (remove) {
-        ps(selector + " | Remove-NetRoute -Confirm:$false -ErrorAction Stop");
-    } else {
-        ps("if (-not @(" + selector + ").Count) { New-NetRoute -PolicyStore ActiveStore -InterfaceIndex " +
-            index + " -DestinationPrefix '" + prefix + "' -NextHop '" + (nextHop || "::") +
-            "' -RouteMetric 1 -ErrorAction Stop | Out-Null }");
-    }
+function routeSpec(routes, prefix, nextHop) {
+    routes.push({ prefix: prefix, nextHop: nextHop || "::" });
 }
 
 function physicalRoute(prefix, remote) {
@@ -144,22 +134,43 @@ function clearDns() {
 }
 
 function tunnelRoutes(remove) {
+    var routes = [];
     var n4 = count("CISCO_SPLIT_INC");
     if (n4 > 0) {
         for (var i = 0; i < n4; i++)
-            route(prefix4(env("CISCO_SPLIT_INC_" + i + "_ADDR"), env("CISCO_SPLIT_INC_" + i + "_MASK")), internal4, remove);
-    } else route("0.0.0.0/0", internal4, remove);
-    if (!internal6) return;
-    if (env("INTERNAL_IP6_NETMASK")) {
-        var prefix = prefix6(env("INTERNAL_IP6_NETMASK"));
-        if (!/\/128$/.test(prefix)) route(prefix, null, remove);
+            routeSpec(routes, prefix4(env("CISCO_SPLIT_INC_" + i + "_ADDR"), env("CISCO_SPLIT_INC_" + i + "_MASK")), internal4);
+    } else routeSpec(routes, "0.0.0.0/0", internal4);
+    if (internal6) {
+        if (env("INTERNAL_IP6_NETMASK")) {
+            var prefix = prefix6(env("INTERNAL_IP6_NETMASK"));
+            if (!/\/128$/.test(prefix)) routeSpec(routes, prefix, null);
+        }
+        var n6 = count("CISCO_IPV6_SPLIT_INC");
+        if (n6 > 0) {
+            for (var i = 0; i < n6; i++)
+                routeSpec(routes, ip6(env("CISCO_IPV6_SPLIT_INC_" + i + "_ADDR")) + "/" +
+                    integer(env("CISCO_IPV6_SPLIT_INC_" + i + "_MASKLEN"), 0, 128), null);
+        } else routeSpec(routes, "2000::/3", "fe80::8");
     }
-    var n6 = count("CISCO_IPV6_SPLIT_INC");
-    if (n6 > 0) {
-        for (var i = 0; i < n6; i++)
-            route(ip6(env("CISCO_IPV6_SPLIT_INC_" + i + "_ADDR")) + "/" +
-                integer(env("CISCO_IPV6_SPLIT_INC_" + i + "_MASKLEN"), 0, 128), null, remove);
-    } else route("2000::/3", "fe80::8", remove);
+
+    if (!routes.length) return;
+    // Starting a PowerShell process for every portal route made gateways with
+    // many split routes spend tens of seconds in setup. Read this interface's
+    // routes once, then apply the full route list in a single PowerShell process.
+    var desired = [];
+    for (var i = 0; i < routes.length; i++) {
+        desired.push(routes[i].prefix + "|" + routes[i].nextHop);
+    }
+    var apply = remove ?
+        "if ($routeMatches.Count) { $routeMatches | Remove-NetRoute -Confirm:$false -ErrorAction Stop; " +
+            "$currentRoutes = @($currentRoutes | Where-Object { $_.DestinationPrefix -ne $prefix -or $_.NextHop -ne $nextHop }) }" :
+        "if (-not $routeMatches.Count) { $newRoute = New-NetRoute -PolicyStore ActiveStore -InterfaceIndex " +
+            index + " -DestinationPrefix $prefix -NextHop $nextHop -RouteMetric 1 -ErrorAction Stop; $currentRoutes += $newRoute }";
+    ps("$desiredRoutes = @('" + desired.join("','") + "'); " +
+        "$currentRoutes = @(Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop | Where-Object { $_.InterfaceIndex -eq " + index + " }); " +
+        "foreach ($spec in $desiredRoutes) { $parts = $spec -split '\\|', 2; $prefix = $parts[0]; $nextHop = $parts[1]; " +
+        "$routeMatches = @($currentRoutes | Where-Object { $_.DestinationPrefix -eq $prefix -and $_.NextHop -eq $nextHop }); " +
+        apply + " }");
 }
 
 function configure() {

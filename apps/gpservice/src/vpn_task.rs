@@ -236,6 +236,26 @@ impl LifecycleHandle {
     completion.notify.notify_waiters();
   }
 
+  fn complete_attempt(&self, attempt: u64, state: VpnState) {
+    let completion = {
+      let mut admissions = self.admissions.lock().expect("VPN lifecycle admissions mutex poisoned");
+      let Some(admission) = admissions.current.as_ref() else {
+        return;
+      };
+      if admission.attempt != attempt {
+        return;
+      }
+      let completion = Arc::clone(&admission.completion);
+      admissions.current = None;
+      // Publish the terminal state while still holding the admission lock so
+      // a new connection cannot start and then get overwritten by this state.
+      self.state.send_replace(state);
+      completion
+    };
+    completion.completed.store(true, Ordering::Release);
+    completion.notify.notify_waiters();
+  }
+
   #[cfg(test)]
   pub(crate) fn for_tests() -> Self {
     let (vpn_state_tx, _vpn_state_rx) = watch::channel(VpnState::Disconnected);
@@ -535,7 +555,11 @@ impl VpnTask {
 
   async fn handle_event(&mut self, event: LifecycleEvent) {
     match event {
-      LifecycleEvent::TunnelMonitor { attempt, monitor, host_routes } => {
+      LifecycleEvent::TunnelMonitor {
+        attempt,
+        monitor,
+        host_routes,
+      } => {
         if self.active.as_ref().is_some_and(|active| active.attempt == attempt) {
           let non_tunnel = false;
           self.lifecycle.tunnel.send_replace(TunnelBinding {
@@ -781,16 +805,14 @@ impl VpnTask {
         admission.completion.notify.notify_waiters();
       }
     } else if let Some(reason) = active.failure {
-      self.send_state(VpnState::Failed(reason));
-      self.lifecycle.clear_attempt(attempt);
+      self.lifecycle.complete_attempt(attempt, VpnState::Failed(reason));
     } else {
       self.finish_attempt(attempt);
     }
   }
 
   fn finish_attempt(&self, attempt: u64) {
-    self.send_state(VpnState::Disconnected);
-    self.lifecycle.clear_attempt(attempt);
+    self.lifecycle.complete_attempt(attempt, VpnState::Disconnected);
   }
 
   fn send_state(&self, state: VpnState) {

@@ -18,6 +18,14 @@ pub struct StoredCookie {
   pub host_id: String,
   pub last_gateway: String,
   pub auth_cookie: AuthCookieCredential,
+  /// Gateway-issued session cookie from the last successful tunnel login.
+  /// Kept so a dropped session can be resumed directly, like GlobalProtect.
+  #[serde(default)]
+  pub gateway_auth_cookie: Option<String>,
+  #[serde(default)]
+  pub gateway_connection_type: Option<String>,
+  #[serde(default)]
+  pub allow_extend_session: Option<bool>,
   pub saved_at: u64,
 }
 
@@ -40,6 +48,9 @@ impl StoredCookie {
       host_id,
       last_gateway,
       auth_cookie,
+      gateway_auth_cookie: None,
+      gateway_connection_type: None,
+      allow_extend_session: None,
       saved_at,
     }
   }
@@ -261,5 +272,41 @@ mod tests {
     s.version = STORE_VERSION + 1;
     save(&path, &s).unwrap();
     assert!(load(&path, "vpn.example.com", "host-1").is_none());
+  }
+
+  #[test]
+  fn gateway_session_fields_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cookie.json");
+    let mut s = sample();
+    s.gateway_auth_cookie = Some("authcookie=token&user=alice&portal=vpn.example.com".to_string());
+    s.gateway_connection_type = Some("tunnel".to_string());
+    s.allow_extend_session = Some(true);
+    save(&path, &s).unwrap();
+
+    let loaded = load(&path, "vpn.example.com", "host-1").unwrap();
+    assert_eq!(
+      loaded.gateway_auth_cookie.as_deref(),
+      Some("authcookie=token&user=alice&portal=vpn.example.com")
+    );
+    assert_eq!(loaded.gateway_connection_type.as_deref(), Some("tunnel"));
+    assert_eq!(loaded.allow_extend_session, Some(true));
+  }
+
+  #[test]
+  fn legacy_cookie_file_without_gateway_session_still_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cookie.json");
+    let mut value = serde_json::to_value(sample()).unwrap();
+    let object = value.as_object_mut().unwrap();
+    object.remove("gateway_auth_cookie");
+    object.remove("gateway_connection_type");
+    object.remove("allow_extend_session");
+    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+
+    let loaded = load(&path, "vpn.example.com", "host-1").unwrap();
+    assert!(loaded.gateway_auth_cookie.is_none());
+    assert!(loaded.gateway_connection_type.is_none());
+    assert!(loaded.allow_extend_session.is_none());
   }
 }

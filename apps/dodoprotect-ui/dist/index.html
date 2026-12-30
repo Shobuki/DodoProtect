@@ -168,25 +168,37 @@
       .dialog-body h3 { margin: 4px 0 0; font-size: 13px; line-height: 1.35; font-weight: 700; }
       .dialog-body p { margin: 0; }
       .dialog-footer { display: flex; justify-content: flex-end; gap: 9px; padding: 10px 16px 12px; border-top: 1px solid #D5E7EB; }
-      .inline-actions { display: flex; align-items: center; gap: 8px; }
+      .inline-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
       .inline-actions input { flex: 1 1 auto; }
       .inline-actions button { flex: 0 0 auto; white-space: nowrap; }
       .check-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 11px; border: 1px solid #9CCBD7; border-radius: 8px; background: var(--soft); }
       .check-row label { margin: 0; font-size: 13px; }
       .save-block { padding: 10px 11px; border: 1px solid #9CCBD7; border-radius: 8px; background: var(--soft); }
       .save-block label { margin-bottom: 6px; }
-      .segmented { display: grid; grid-template-columns: 1fr 1fr; gap: 0; margin: 0; padding: 3px; border: 1px solid var(--line-strong); border-radius: 8px; background: #EAF4F6; }
-      .segment { position: relative; display: block; cursor: pointer; }
-      .segment input { position: absolute; width: 1px; height: 1px; min-height: 0; margin: 0; opacity: 0; }
-      .segment span { display: flex; align-items: center; justify-content: center; min-height: 34px; padding: 6px 10px; border-radius: 6px; color: var(--muted); font-size: 13px; font-weight: 650; text-align: center; transition: background-color 150ms ease, color 150ms ease; }
-      .segment:has(input:checked) span { background: var(--surface); color: var(--ink); box-shadow: 0 1px 3px rgba(18, 58, 69, 0.18); }
-      .segment:has(input:focus-visible) span { outline: 3px solid var(--focus); outline-offset: 1px; }
-      .segment:has(input:disabled) { cursor: default; }
-      .segment:has(input:disabled) span { opacity: 0.6; }
+      .route-mode-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; border: 0; }
+      .route-mode-option { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start; gap: 9px; min-width: 0; padding: 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); cursor: pointer; transition: background-color 150ms ease, border-color 150ms ease; }
+      .route-mode-option input[type="radio"] { width: 16px; height: 16px; min-height: 16px; margin: 2px 0 0; padding: 0; accent-color: var(--route-ink); }
+      .route-mode-option:has(input:checked) { border-color: var(--route-ink); background: #EAF7FA; }
+      .route-mode-option:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
+      .route-mode-option:has(input:disabled) { cursor: default; opacity: 0.6; }
+      .route-mode-copy { min-width: 0; }
+      .route-mode-copy strong { display: block; font-size: 13px; line-height: 1.3; }
+      .route-mode-copy small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.35; }
+      #host-editor { padding: 11px; border: 1px solid #B8D8E0; border-radius: 8px; background: var(--soft); }
+      .chrome-route-section { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid #D5E7EB; }
+      .chrome-route-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .chrome-route-heading h3 { margin: 0; }
+      .app-tag { padding: 2px 7px; border: 1px solid #81BCCA; border-radius: 999px; color: var(--route-ink); font-size: 10px; font-weight: 750; letter-spacing: 0.06em; }
+      .chrome-launch-option { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+      .chrome-launch-option code { display: block; min-width: 0; padding: 8px 9px; border: 1px solid #B8D8E0; border-radius: 6px; background: var(--soft); font-size: 11px; }
       .host-list { display: flex; flex-direction: column; gap: 6px; max-height: 190px; margin: 8px 0 0; padding: 0; overflow: auto; list-style: none; }
       .host-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 38px; padding: 3px 4px 3px 10px; border: 1px solid #B8D8E0; border-radius: 7px; background: var(--soft); }
       .host-list li.empty { color: var(--muted); font-size: 12px; padding-right: 10px; }
       .host-list code { color: var(--ink); font-size: 13px; }
+      .account-list li > span { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+      .account-list li strong { font-size: 13px; }
+      .account-list li .meta { margin: 0; color: var(--muted); font-size: 12px; font-weight: 500; }
+      .account-list li button { flex: 0 0 auto; }
       .host-add { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; }
       .host-add input { flex: 1 1 auto; }
       .sync-status { margin: 8px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
@@ -214,6 +226,8 @@
         main { padding: 12px 14px 16px; }
         .two-col { grid-template-columns: 1fr; gap: 0; }
         .status-hint { flex-direction: column; align-items: flex-start; }
+        .route-mode-options { grid-template-columns: 1fr; }
+        .chrome-launch-option { grid-template-columns: 1fr; }
       }
       @media (max-width: 400px) {
         .app-header { align-items: flex-start; flex-direction: column; }
@@ -276,7 +290,7 @@
               <span><small id="route-destination-label">PORTAL PROVIDED</small><strong id="route-destination">Routes + DNS</strong></span>
             </span>
           </span>
-          <span class="route-scope-summary" id="route-scope-summary">Windows uses the portal’s routes and DNS. SOCKS5 is for apps you configure.</span>
+          <span class="route-scope-summary" id="route-scope-summary">Windows uses portal routes and DNS. Chrome can use its individual VPN route.</span>
         </button>
 
         <p class="status-hint" id="status-hint" role="status" aria-live="polite">
@@ -338,6 +352,13 @@
           </select>
         </div>
         <div class="check-row">
+          <input id="isolated-sign-in" type="checkbox" />
+          <div>
+            <label for="isolated-sign-in">Use a separate browser session for sign-in</label>
+            <p class="help">Use this when adding another account on the same portal, such as Telkomsel with IBM Verify. Sign-in opens in an isolated browser profile so IBM does not reuse the previous account’s single sign-on session. Sign out to clear that isolated session.</p>
+          </div>
+        </div>
+        <div class="check-row">
           <input id="hip-report" type="checkbox" />
           <div>
             <label for="hip-report">Send a generated HIP device report when connecting</label>
@@ -352,6 +373,16 @@
             <button class="danger" id="delete-profile" type="button" disabled>Delete saved</button>
           </div>
           <p class="help">Passwords are protected by Windows Credential Manager for this Windows account.</p>
+        </section>
+        <section class="save-block" aria-label="Saved accounts">
+          <div class="inline-actions" style="justify-content: space-between; align-items: baseline;">
+            <h3>Saved accounts</h3>
+            <button class="secondary" id="sign-out-all" type="button">Sign out all</button>
+          </div>
+          <p class="help">Each account keeps its own VPN session. Signing out clears that account’s stored session and its isolated browser profile; its saved password stays. Your daily browser’s IBM Verify login is separate. For a different Telkomsel account, tick “Use a separate browser session” before connecting.</p>
+          <ul class="host-list account-list" id="account-list"></ul>
+          <p class="feedback" id="account-feedback" role="status" aria-live="polite"></p>
+          <p class="error" id="account-error" role="alert"></p>
         </section>
         <p class="error" id="settings-error" role="alert"></p>
       </form>
@@ -368,20 +399,64 @@
         </button>
       </div>
       <div class="dialog-body">
-        <fieldset class="segmented" aria-label="VPN network mode">
-          <label class="segment"><input type="radio" name="route-mode" id="route-mode-portal" value="portal" /><span>Portal routes + DNS</span></label>
-          <label class="segment"><input type="radio" name="route-mode" id="route-mode-host" value="intermediate-host" /><span>Only selected hosts</span></label>
+        <fieldset class="route-mode-options" aria-label="Windows routing mode">
+          <label class="route-mode-option">
+            <input type="radio" name="route-mode" id="route-mode-host" value="intermediate-host" />
+            <span class="route-mode-copy"><strong>Selected hosts</strong><small>Only the IPv4 addresses you add use the VPN. Windows DNS stays unchanged.</small></span>
+          </label>
+          <label class="route-mode-option">
+            <input type="radio" name="route-mode" id="route-mode-portal" value="portal" />
+            <span class="route-mode-copy"><strong>Portal routes + DNS</strong><small>Use the routes and DNS supplied by your VPN portal.</small></span>
+          </label>
         </fieldset>
         <p class="help" id="route-mode-hint">Windows uses the portal’s routes and DNS.</p>
         <section id="host-editor" hidden aria-labelledby="host-editor-heading">
           <h3 id="host-editor-heading">Hosts routed through the VPN</h3>
-          <p class="help">Only these IPv4 addresses use the VPN. Windows DNS and the portal’s other routes stay unchanged. Termius can keep handling port forwards.</p>
+          <p class="help">Only these IPv4 addresses use the VPN. Windows DNS and the portal’s other routes stay unchanged.</p>
           <ul class="host-list" id="host-list"></ul>
           <form class="host-add" id="host-add-form">
             <input class="mono" id="host-input" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="10.0.0.1" aria-label="Add a host IPv4 address" />
             <button class="secondary" type="submit">Add</button>
           </form>
           <p class="error" id="host-error" role="alert"></p>
+        </section>
+        <section class="chrome-route-section" aria-labelledby="app-proxy-heading">
+          <div class="chrome-route-heading">
+            <h3 id="app-proxy-heading">Chrome</h3>
+            <span class="app-tag">INDIVIDUAL APP</span>
+          </div>
+          <p class="help">Only Chrome uses this route. Windows routing stays governed by the mode above.</p>
+          <div class="check-row">
+            <input id="auto-start-app-proxy" type="checkbox" />
+            <div>
+              <label for="auto-start-app-proxy">Enable Chrome's VPN route</label>
+              <p class="help">Runs a local SOCKS5 proxy bound directly to the VPN interface. Works with both Selected hosts and Portal routes + DNS without changing Windows routes or DNS.</p>
+            </div>
+          </div>
+          <div class="check-row">
+            <input id="auto-launch-chrome-proxy" type="checkbox" />
+            <div>
+              <label for="auto-launch-chrome-proxy">Open dedicated Chrome when connected</label>
+              <p class="help">Opens a separate Chrome profile with the VPN proxy automatically on connect. Your normal Chrome and other browsers stay unaffected.</p>
+            </div>
+          </div>
+          <div class="field">
+            <label for="chrome-start-url">Intranet start URL (optional)</label>
+            <input class="mono" id="chrome-start-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://intranet.company.co.id" />
+          </div>
+          <div class="inline-actions">
+            <button class="secondary" id="launch-chrome-proxy" type="button">Open Chrome now</button>
+          </div>
+          <div>
+            <label for="chrome-proxy-argument">Chrome shortcut option</label>
+            <div class="chrome-launch-option">
+              <code id="chrome-proxy-argument">--proxy-server=socks5://127.0.0.1:1080</code>
+              <button class="secondary" id="copy-chrome-proxy-argument" type="button">Copy option</button>
+            </div>
+            <p class="help">For a manual shortcut, add this to Target. Use the button above to launch the isolated profile without closing your daily Chrome.</p>
+          </div>
+          <p class="feedback" id="app-proxy-status" role="status" aria-live="polite"></p>
+          <p class="error" id="app-proxy-error" role="alert"></p>
         </section>
         <p class="sync-status" id="host-sync-status" role="status" aria-live="polite"></p>
       </div>
@@ -403,6 +478,17 @@
           <label for="callback">Callback URL after sign-in</label>
           <input class="mono" id="callback" autocomplete="off" spellcheck="false" placeholder="globalprotectcallback://…" />
         </div>
+        <div class="field">
+          <label for="sign-in-link">Current sign-in link</label>
+          <input class="mono" id="sign-in-link" readonly />
+        </div>
+        <div class="inline-actions">
+          <button class="secondary" id="copy-sign-in-link" type="button">Copy link</button>
+          <button class="secondary" id="open-isolated-sign-in" type="button">Open in isolated browser</button>
+          <button class="secondary" id="open-different-account" type="button">Use a different account</button>
+        </div>
+        <p class="help">Different Telkomsel/IBM Verify account? Open the link in the isolated browser or a private window so the previous account’s IBM session is not reused.</p>
+        <p class="feedback" id="sign-in-link-feedback" aria-live="polite"></p>
         <p class="feedback" id="callback-feedback" aria-live="polite"></p>
         <p class="error" id="callback-error" role="alert"></p>
       </form>
@@ -461,15 +547,6 @@
           <p class="feedback" id="warp-feedback" aria-live="polite"></p>
           <p class="error" id="warp-error" role="alert"></p>
         </section>
-        <section class="tool-section">
-          <h3>Local SOCKS5 proxy <span class="summary-meta" id="proxy-status" aria-live="polite">Proxy stopped</span></h3>
-          <p>When connected, start a loopback-only listener at <code id="proxy-listen-address">127.0.0.1:1080</code>. It accepts TCP destinations only when Windows currently routes them through this VPN session’s Wintun adapter; other destinations fail closed. Configure a browser or database client to use this SOCKS5 address. Hostnames resolve with Windows DNS.</p>
-          <div class="actions">
-            <button class="primary" id="start-proxy" type="button" disabled>Start SOCKS5 proxy</button>
-            <button class="secondary" id="stop-proxy" type="button" disabled>Stop proxy</button>
-          </div>
-          <p class="error" id="proxy-error" role="alert"></p>
-        </section>
       </div>
       <div class="dialog-footer">
         <button class="primary" type="button" data-close>Done</button>
@@ -485,7 +562,7 @@
       </div>
       <div class="dialog-body">
         <p class="help" id="diagnostic-log-path">Creating a local diagnostic log…</p>
-        <p class="help">The log records this app’s VPN, broker, authentication, gateway, route setup, host route updates, firewall-rule, Cloudflare WARP status/disconnect, and SOCKS5 events. For SOCKS5, it records each destination, result, and byte count, but never traffic contents. It does not monitor unrelated Windows apps. Passwords, tokens, callbacks, and one-time local sign-in URLs are redacted. Hostnames, IP addresses, and device details may appear; review the file before sharing.</p>
+        <p class="help">The log records this app’s VPN, broker, authentication, gateway, route setup, host route updates, firewall-rule, Cloudflare WARP status/disconnect, and Chrome route events. For Chrome route requests, it records each destination, result, and byte count, but never traffic contents. It does not monitor unrelated Windows apps. Passwords, tokens, callbacks, and one-time local sign-in URLs are redacted. Hostnames, IP addresses, and device details may appear; review the file before sharing.</p>
         <div class="actions"><button class="secondary" id="open-diagnostic-log-folder" type="button">Open diagnostics folder</button></div>
         <p class="error" id="diagnostic-log-error" role="alert"></p>
         <h3>Connection messages</h3>
@@ -521,8 +598,21 @@
       const usernameInput = $("username");
       const hipReportInput = $("hip-report");
       const gatewayModeSelect = $("gateway-mode");
+      const isolatedSignInInput = $("isolated-sign-in");
+      const accountList = $("account-list");
+      const accountFeedback = $("account-feedback");
+      const accountError = $("account-error");
+      const signOutAllButton = $("sign-out-all");
+      const signInLinkInput = $("sign-in-link");
+      const copySignInLinkButton = $("copy-sign-in-link");
+      const openIsolatedSignInButton = $("open-isolated-sign-in");
+      const openDifferentAccountButton = $("open-different-account");
       const routePortalRadio = $("route-mode-portal");
       const routeHostRadio = $("route-mode-host");
+      const appProxyAutoStartInput = $("auto-start-app-proxy");
+      const autoLaunchChromeProxyInput = $("auto-launch-chrome-proxy");
+      const chromeStartUrlInput = $("chrome-start-url");
+      const launchChromeProxyButton = $("launch-chrome-proxy");
       const routeStrip = $("open-routing");
       const hostList = $("host-list");
       const hostInput = $("host-input");
@@ -530,8 +620,7 @@
       const gatewayDialog = $("dialog-gateway");
       const gatewayChoiceSelect = $("gateway-choice");
       const submitGatewayChoiceButton = $("submit-gateway-choice");
-      const startProxyButton = $("start-proxy");
-      const stopProxyButton = $("stop-proxy");
+      const copyChromeProxyArgumentButton = $("copy-chrome-proxy-argument");
       const allowFirewallButton = $("allow-firewall");
       const removeFirewallButton = $("remove-firewall");
       const disconnectWarpButton = $("disconnect-warp");
@@ -544,6 +633,9 @@
       let proxyAddress = "";
       let secondaryConnectionWindow = false;
       let connectionNumber = 1;
+      let proxyPort = 1080;
+      let autoProxyStartPending = false;
+      let chromeLaunchedForConnection = false;
       let appliedRouting = null;
       let routingPending = false;
       let preferencesReady = false;
@@ -552,7 +644,7 @@
       let hosts = [];
       let refreshingSignIn = false;
       let preferencesKey = "dodoprotect.preferences";
-      let preferences = { routeMode: "portal", hosts: [], gatewayMode: "manual", hipReport: false, profileId: "" };
+      let preferences = { routeMode: "portal", hosts: [], gatewayMode: "manual", hipReport: false, profileId: "", isolatedSignIn: false, autoStartAppProxy: false, autoLaunchChromeProxy: false, chromeStartUrl: "" };
       let confirmResolve = null;
 
       const statusNames = {
@@ -630,6 +722,10 @@
           gatewayMode: gatewayModeSelect.value,
           hipReport: hipReportInput.checked,
           profileId: selectedSavedProfileId,
+          isolatedSignIn: isolatedSignInInput.checked,
+          autoStartAppProxy: appProxyAutoStartInput.checked,
+          autoLaunchChromeProxy: autoLaunchChromeProxyInput.checked,
+          chromeStartUrl: chromeStartUrlInput.value.trim(),
         };
         try { localStorage.setItem(preferencesKey, JSON.stringify(preferences)); } catch (error) { /* preferences are optional */ }
       }
@@ -643,11 +739,19 @@
           gatewayMode: stored.gatewayMode === "auto" ? "auto" : "manual",
           hipReport: stored.hipReport === true,
           profileId: typeof stored.profileId === "string" ? stored.profileId : "",
+          isolatedSignIn: stored.isolatedSignIn === true,
+          autoStartAppProxy: stored.autoStartAppProxy === true,
+          autoLaunchChromeProxy: stored.autoLaunchChromeProxy === true,
+          chromeStartUrl: typeof stored.chromeStartUrl === "string" ? stored.chromeStartUrl : "",
         };
       }
       function applyPreferences() {
         gatewayModeSelect.value = preferences.gatewayMode;
         hipReportInput.checked = preferences.hipReport;
+        isolatedSignInInput.checked = preferences.isolatedSignIn;
+        appProxyAutoStartInput.checked = preferences.autoStartAppProxy;
+        autoLaunchChromeProxyInput.checked = preferences.autoLaunchChromeProxy;
+        chromeStartUrlInput.value = preferences.chromeStartUrl;
         hosts = [...preferences.hosts];
         routeHostRadio.checked = preferences.routeMode === "intermediate-host";
         routePortalRadio.checked = !routeHostRadio.checked;
@@ -704,12 +808,12 @@
           ? hosts.length
             ? `Only ${hostsSummary()} ${hosts.length === 1 ? "goes" : "go"} through VPN ${connectionNumber}. Windows DNS and other routes stay unchanged.`
             : "Add at least one host before connecting. Windows DNS and other routes stay unchanged."
-          : "Windows uses the portal’s routes and DNS. SOCKS5 is for apps you configure.";
+          : "Windows uses portal-provided routes and DNS. Chrome can use its individual VPN route.";
         $("route-mode-hint").textContent = hostOnly
           ? isConnected()
             ? "Host and mode changes apply without reconnecting. Existing SSH sessions may need to reconnect if their route changes."
             : "Only the listed IPv4 addresses use the VPN. You can change the list or mode after connecting."
-          : "Uses the portal’s routes and DNS, not necessarily all internet traffic. Only one VPN window may use this mode at a time.";
+          : "Use portal-provided routes and DNS. This does not necessarily send all internet traffic through the VPN.";
         $("host-editor").hidden = !hostOnly;
         renderHostList();
         savePreferences();
@@ -803,6 +907,7 @@
       [portalInput, usernameInput, gatewayModeSelect].forEach((input) => input.addEventListener("input", updateSettingsSummary));
       gatewayModeSelect.addEventListener("change", savePreferences);
       hipReportInput.addEventListener("change", savePreferences);
+      isolatedSignInInput.addEventListener("change", savePreferences);
 
       function setStatus(next) {
         state = next;
@@ -813,7 +918,10 @@
           restoreAppliedRouting();
           setHostSyncStatus("Routing change interrupted; the last applied settings are retained.", "error");
         }
-        if (next === "disconnected" || next === "failed") appliedRouting = null;
+        if (next === "disconnected" || next === "failed") {
+          appliedRouting = null;
+          chromeLaunchedForConnection = false;
+        }
         $("status-dot").dataset.state = next;
         routeStrip.dataset.connectionState = next;
         $("status-text").textContent = statusNames[next] || next;
@@ -837,16 +945,79 @@
           connectButton.textContent = "Connect";
         }
         connectButton.disabled = false;
-        startProxyButton.disabled = !connected || Boolean(proxyAddress);
-        stopProxyButton.disabled = !proxyAddress;
         updateRoutingControls();
+        void syncAppProxyAutoStart();
       }
 
       function setProxyAddress(address) {
         proxyAddress = address === "stopped" ? "" : address;
-        $("proxy-status").textContent = proxyAddress ? `Listening on ${proxyAddress}` : "Proxy stopped";
-        startProxyButton.disabled = !isConnected() || Boolean(proxyAddress);
-        stopProxyButton.disabled = !proxyAddress;
+        const endpoint = proxyAddress || `127.0.0.1:${proxyPort}`;
+        $("chrome-proxy-argument").textContent = `--proxy-server=socks5://${endpoint}`;
+        $("app-proxy-status").textContent = proxyAddress
+          ? `Chrome route ready at ${proxyAddress}.`
+          : isConnected()
+            ? appProxyAutoStartInput.checked
+              ? "Chrome route will start automatically."
+              : "Chrome route is off."
+            : appProxyAutoStartInput.checked
+              ? "Chrome route will start when the VPN connects."
+              : "Enable this option while connected to route Chrome.";
+      }
+
+      async function launchDedicatedChrome() {
+        $("app-proxy-error").textContent = "";
+        try {
+          if (!proxyAddress) {
+            setProxyAddress(await invoke("start_socks_proxy"));
+          }
+          const url = chromeStartUrlInput.value.trim();
+          const message = await invoke("launch_chrome_proxy", { url: url || null });
+          $("app-proxy-status").textContent = message;
+        } catch (error) {
+          $("app-proxy-error").textContent = String(error);
+        }
+      }
+
+      async function syncAppProxyAutoStart() {
+        if (!appProxyAutoStartInput.checked || !isConnected() || autoProxyStartPending) return;
+        if (proxyAddress) {
+          if (autoLaunchChromeProxyInput.checked && !chromeLaunchedForConnection) {
+            chromeLaunchedForConnection = true;
+            await launchDedicatedChrome();
+          }
+          return;
+        }
+        autoProxyStartPending = true;
+        $("app-proxy-error").textContent = "";
+        $("app-proxy-status").textContent = "Starting Chrome route...";
+        try {
+          setProxyAddress(await invoke("start_socks_proxy"));
+          if (autoLaunchChromeProxyInput.checked && !chromeLaunchedForConnection) {
+            chromeLaunchedForConnection = true;
+            await launchDedicatedChrome();
+          }
+        } catch (error) {
+          $("app-proxy-status").textContent = "";
+          $("app-proxy-error").textContent = String(error);
+        } finally {
+          autoProxyStartPending = false;
+        }
+      }
+
+      async function copyText(value) {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(value);
+          return;
+        }
+        const temporary = document.createElement("textarea");
+        temporary.value = value;
+        temporary.style.position = "fixed";
+        temporary.style.opacity = "0";
+        document.body.append(temporary);
+        temporary.select();
+        const copied = document.execCommand("copy");
+        temporary.remove();
+        if (!copied) throw new Error("Clipboard access is unavailable");
       }
 
       function applySavedProfile(profileId) {
@@ -865,7 +1036,7 @@
           usernameInput.value = profile.username;
           passwordInput.value = "";
           passwordInput.placeholder = "Saved securely in Windows Credential Manager";
-          $("profile-status").textContent = "Using a saved connection. Choose “New connection” to sign in with different details.";
+          $("profile-status").textContent = "Using a saved connection. Sign out from Saved accounts to clear its stored session, or choose “New connection” for another account.";
         } else {
           profileNameInput.value = "";
           portalInput.value = "";
@@ -896,15 +1067,100 @@
         const selected = savedProfiles.some((profile) => profile.id === preferredProfileId) ? preferredProfileId : "";
         savedProfileSelect.value = selected;
         applySavedProfile(selected);
+        await refreshAccountList();
         return savedProfiles;
       }
       savedProfileSelect.addEventListener("change", () => applySavedProfile(savedProfileSelect.value));
+
+      async function refreshAccountList() {
+        accountList.replaceChildren();
+        accountError.textContent = "";
+        if (!savedProfiles.length) {
+          const empty = document.createElement("li");
+          empty.className = "empty";
+          empty.textContent = "No saved accounts yet. Save a connection to add an account.";
+          accountList.append(empty);
+          signOutAllButton.disabled = true;
+          return;
+        }
+        signOutAllButton.disabled = false;
+        let sessions = [];
+        try {
+          sessions = await invoke("list_saved_profile_sessions");
+          if (!Array.isArray(sessions)) sessions = [];
+        } catch (error) {
+          accountError.textContent = String(error);
+        }
+        const hasSession = new Map(sessions.map((session) => [session.profileId, session.hasSession]));
+        for (const profile of savedProfiles) {
+          const item = document.createElement("li");
+          const copy = document.createElement("span");
+          const name = document.createElement("strong");
+          name.textContent = profile.name;
+          const meta = document.createElement("span");
+          meta.className = "meta";
+          meta.textContent = `${profile.username} @ ${profile.portal} · ${hasSession.get(profile.id) ? "session saved" : "signed out"}`;
+          copy.append(name, meta);
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "secondary";
+          button.textContent = "Sign out";
+          button.dataset.profileId = profile.id;
+          item.append(copy, button);
+          accountList.append(item);
+        }
+      }
+
+      accountList.addEventListener("click", async (event) => {
+        const button = event.target.closest("button[data-profile-id]");
+        if (!button) return;
+        const profile = savedProfiles.find((item) => item.id === button.dataset.profileId);
+        if (!profile) return;
+        const confirmed = await confirmDialog({
+          title: "Sign out of this account?",
+          message: `Clear the stored VPN session for “${profile.name}”? The saved password stays, but you will need to sign in again next time. Disconnect any other VPN window using this account separately.`,
+          confirmLabel: "Sign out",
+        });
+        if (!confirmed) return;
+        button.disabled = true;
+        accountFeedback.textContent = "Signing out…";
+        accountError.textContent = "";
+        try {
+          accountFeedback.textContent = await invoke("sign_out_profile", { profileId: profile.id });
+          await refreshSavedProfiles(selectedSavedProfileId);
+        } catch (error) {
+          accountFeedback.textContent = "";
+          accountError.textContent = String(error);
+          button.disabled = false;
+        }
+      });
+
+      signOutAllButton.addEventListener("click", async () => {
+        const confirmed = await confirmDialog({
+          title: "Sign out of all accounts?",
+          message: "Clear every stored VPN session on this PC? Saved passwords and accounts stay. Disconnect active VPN windows first.",
+          confirmLabel: "Sign out all",
+        });
+        if (!confirmed) return;
+        signOutAllButton.disabled = true;
+        accountFeedback.textContent = "Signing out of all accounts…";
+        accountError.textContent = "";
+        try {
+          accountFeedback.textContent = await invoke("sign_out_all_profiles");
+          await refreshSavedProfiles(selectedSavedProfileId);
+        } catch (error) {
+          accountFeedback.textContent = "";
+          accountError.textContent = String(error);
+        } finally {
+          signOutAllButton.disabled = false;
+        }
+      });
 
       async function initializeConnectionWindow() {
         const info = await invoke("connection_window_info");
         secondaryConnectionWindow = info.secondaryConnection;
         connectionNumber = info.connectionNumber || (secondaryConnectionWindow ? 2 : 1);
-        $("proxy-listen-address").textContent = info.proxyPort ? `127.0.0.1:${info.proxyPort}` : "Port assigned when started";
+        proxyPort = info.proxyPort || 1080;
         if (secondaryConnectionWindow) {
           document.title = `DodoProtect — VPN ${connectionNumber}`;
           $("window-badge").hidden = false;
@@ -916,6 +1172,7 @@
         loadPreferences();
         applyPreferences();
         preferencesReady = true;
+        setProxyAddress("stopped");
         const profiles = await refreshSavedProfiles();
         if (secondaryConnectionWindow) {
           const otherProfile = info.suggestedProfileId
@@ -944,6 +1201,7 @@
 
       $("open-settings").addEventListener("click", () => {
         $("settings-error").textContent = "";
+        refreshAccountList().catch((error) => { accountError.textContent = String(error); });
         openDialog($("dialog-settings"));
       });
       $("open-routing").addEventListener("click", () => {
@@ -985,7 +1243,7 @@
         if (!profile) return;
         const confirmed = await confirmDialog({
           title: "Delete saved connection?",
-          message: `“${profile.name}” and its stored password will be removed from this Windows account.`,
+          message: `“${profile.name}”, its stored password, and its stored VPN session will be removed from this Windows account.`,
           confirmLabel: "Delete",
         });
         if (!confirmed) return;
@@ -1029,6 +1287,7 @@
         const username = usernameInput.value.trim();
         const password = passwordInput.value;
         const gatewayMode = gatewayModeSelect.value;
+        const isolatedSignIn = isolatedSignInInput.checked;
         const routeMode = isHostOnly() ? "intermediate-host" : "portal";
         const intermediateHosts = isHostOnly() ? [...hosts] : [];
         passwordInput.value = "";
@@ -1045,6 +1304,8 @@
         $("gateway-choice-feedback").textContent = "";
         $("gateway-choice-error").textContent = "";
         loginUrl = "";
+        signInLinkInput.value = "";
+        $("sign-in-link-feedback").textContent = "";
         setStatus("connecting");
         try {
           if (selectedSavedProfileId) {
@@ -1054,6 +1315,7 @@
               gatewayMode,
               routeMode,
               intermediateHosts,
+              isolatedSignIn,
             });
           } else {
             await invoke("start_vpn", {
@@ -1064,6 +1326,7 @@
               gatewayMode,
               routeMode,
               intermediateHosts,
+              isolatedSignIn,
             });
           }
         } catch (error) {
@@ -1080,6 +1343,8 @@
           try {
             await invoke("cancel_sign_in");
             loginUrl = "";
+            signInLinkInput.value = "";
+            $("sign-in-link-feedback").textContent = "";
             callbackDialog.close();
             $("callback").value = "";
             $("callback-feedback").textContent = "";
@@ -1117,24 +1382,61 @@
         return cancelAttempt();
       });
 
-      startProxyButton.addEventListener("click", async () => {
-        $("proxy-error").textContent = "";
-        try {
-          setProxyAddress(await invoke("start_socks_proxy"));
-        } catch (error) {
-          $("proxy-error").textContent = String(error);
+      appProxyAutoStartInput.addEventListener("change", async () => {
+        $("app-proxy-error").textContent = "";
+        if (!appProxyAutoStartInput.checked) {
+          autoLaunchChromeProxyInput.checked = false;
         }
-      });
-      stopProxyButton.addEventListener("click", async () => {
-        $("proxy-error").textContent = "";
-        try {
-          await invoke("stop_socks_proxy");
+        savePreferences();
+        if (appProxyAutoStartInput.checked) {
+          void syncAppProxyAutoStart();
+        } else if (proxyAddress) {
+          try {
+            await invoke("stop_socks_proxy");
+            setProxyAddress("stopped");
+          } catch (error) {
+            $("app-proxy-error").textContent = String(error);
+          }
+        } else {
           setProxyAddress("stopped");
-        } catch (error) {
-          $("proxy-error").textContent = String(error);
         }
       });
-
+      autoLaunchChromeProxyInput.addEventListener("change", () => {
+        $("app-proxy-error").textContent = "";
+        if (autoLaunchChromeProxyInput.checked && !appProxyAutoStartInput.checked) {
+          appProxyAutoStartInput.checked = true;
+        }
+        savePreferences();
+        if (autoLaunchChromeProxyInput.checked && isConnected()) {
+          void syncAppProxyAutoStart();
+        }
+      });
+      chromeStartUrlInput.addEventListener("change", savePreferences);
+      chromeStartUrlInput.addEventListener("input", savePreferences);
+      launchChromeProxyButton.addEventListener("click", async () => {
+        if (!isConnected()) {
+          $("app-proxy-error").textContent = "Connect the VPN before opening Chrome.";
+          return;
+        }
+        if (!appProxyAutoStartInput.checked) {
+          appProxyAutoStartInput.checked = true;
+          savePreferences();
+        }
+        launchChromeProxyButton.disabled = true;
+        try {
+          await launchDedicatedChrome();
+        } finally {
+          launchChromeProxyButton.disabled = false;
+        }
+      });
+      copyChromeProxyArgumentButton.addEventListener("click", async () => {
+        try {
+          await copyText($("chrome-proxy-argument").textContent);
+          $("app-proxy-status").textContent = "Copied the Chrome shortcut option.";
+        } catch (error) {
+          $("app-proxy-error").textContent = String(error);
+        }
+      });
       async function updateFirewallAccess(command, button) {
         $("firewall-error").textContent = "";
         $("firewall-status").textContent = "Updating Windows Firewall…";
@@ -1249,6 +1551,8 @@
         if (state !== "waiting-for-saml" || refreshingSignIn) return;
         refreshingSignIn = true;
         loginUrl = "";
+        signInLinkInput.value = "";
+        $("sign-in-link-feedback").textContent = "";
         $("open-login").disabled = true;
         $("open-login").textContent = "Generating a fresh sign-in link…";
         $("callback").value = "";
@@ -1261,6 +1565,62 @@
           $("callback-error").textContent = String(error);
           $("open-login").disabled = false;
           $("open-login").textContent = "Generate fresh sign-in link";
+        }
+      });
+
+      copySignInLinkButton.addEventListener("click", async () => {
+        const url = signInLinkInput.value.trim();
+        $("sign-in-link-feedback").textContent = "";
+        if (!url) {
+          $("callback-error").textContent = "No sign-in link is available yet.";
+          return;
+        }
+        try {
+          await navigator.clipboard.writeText(url);
+          $("sign-in-link-feedback").textContent = "Sign-in link copied.";
+        } catch (error) {
+          signInLinkInput.focus();
+          signInLinkInput.select();
+          $("sign-in-link-feedback").textContent = "Press Ctrl+C to copy the selected link.";
+        }
+      });
+
+      openIsolatedSignInButton.addEventListener("click", async () => {
+        const url = signInLinkInput.value.trim();
+        $("sign-in-link-feedback").textContent = "";
+        $("callback-error").textContent = "";
+        if (!url) {
+          $("callback-error").textContent = "No sign-in link is available yet.";
+          return;
+        }
+        openIsolatedSignInButton.disabled = true;
+        isolatedSignInInput.checked = true;
+        savePreferences();
+        $("sign-in-link-feedback").textContent = "Opening the isolated browser…";
+        try {
+          $("sign-in-link-feedback").textContent = await invoke("open_sign_in_url", { url });
+        } catch (error) {
+          $("sign-in-link-feedback").textContent = "";
+          $("callback-error").textContent = String(error);
+        } finally {
+          openIsolatedSignInButton.disabled = false;
+        }
+      });
+
+      openDifferentAccountButton.addEventListener("click", async () => {
+        isolatedSignInInput.checked = true;
+        savePreferences();
+        $("callback-error").textContent = "";
+        $("sign-in-link-feedback").textContent = "";
+        $("callback-feedback").textContent = "Generating a fresh sign-in link for a different account…";
+        openDifferentAccountButton.disabled = true;
+        try {
+          await invoke("refresh_sign_in_isolated");
+        } catch (error) {
+          $("callback-feedback").textContent = "";
+          $("callback-error").textContent = String(error);
+        } finally {
+          openDifferentAccountButton.disabled = false;
         }
       });
 
@@ -1294,6 +1654,8 @@
         $("open-login").disabled = false;
         $("open-login").textContent = "Generate fresh sign-in link";
         loginUrl = event.payload;
+        signInLinkInput.value = loginUrl;
+        $("sign-in-link-feedback").textContent = "";
         $("open-login").hidden = false;
         $("callback-error").textContent = "";
         openDialog(callbackDialog);
@@ -1318,6 +1680,8 @@
       listen("gpclient-exit", (event) => {
         gatewayDialog.close();
         callbackDialog.close();
+        signInLinkInput.value = "";
+        $("sign-in-link-feedback").textContent = "";
         if (refreshingSignIn && state !== "failed") return;
         refreshingSignIn = false;
         if (state !== "reconnecting") {

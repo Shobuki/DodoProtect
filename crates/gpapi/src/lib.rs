@@ -10,6 +10,8 @@ pub mod gateway;
 pub mod gp_params;
 #[cfg(feature = "desktop")]
 pub mod gui;
+#[cfg(all(target_os = "windows", feature = "desktop"))]
+pub mod globalprotect_cookie;
 #[cfg(feature = "desktop")]
 pub mod hip;
 pub mod log_format;

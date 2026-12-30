@@ -8,7 +8,7 @@ web
 
 ## Users
 
-Windows users connecting to an organization’s GlobalProtect VPN who need to reach private hosts from clients such as Termius or DBeaver.
+Windows users connecting to an organization’s GlobalProtect VPN who need clear control over Windows routes and an individual Chrome VPN route.
 
 ## Product Purpose
 
@@ -20,11 +20,11 @@ Alongside the portal-provided routes and DNS mode, DodoProtect can route only a 
 
 ## Operating Context
 
-Users enter a portal and account details, complete browser-based SAML sign-in, and may choose a gateway returned by the portal. They can use a route-only mode for a selected server, configure an optional local SOCKS5 proxy for compatible applications, and inspect diagnostics when troubleshooting.
+Users enter a portal and account details, complete browser-based SAML sign-in, and may choose a gateway returned by the portal. They can use a route-only mode for selected hosts, enable an individual Chrome VPN route, and inspect diagnostics when troubleshooting.
 
 ## Capabilities and Constraints
 
-- Preserve the current VPN sign-in, gateway selection, routing modes, HIP report option, Windows Firewall access controls, SOCKS5 proxy, and diagnostics behavior during this UI rework.
+- Preserve the current VPN sign-in, gateway selection, routing modes, HIP report option, Windows Firewall access controls, Chrome VPN route, and diagnostics behavior during this UI rework.
 - The main use case is access from Windows applications such as SSH and database clients; VPN route and DNS behavior must remain explicit.
 - Support two simultaneous VPN sessions in separate windows with independent connection state, recovery, and disconnect controls. The second window routes one explicitly selected host and leaves Windows DNS and the first session's routes unchanged.
 - Provide an optional control that asks the installed Cloudflare WARP client to disconnect itself; do not delete another product's WFP filters or bypass its managed policy.

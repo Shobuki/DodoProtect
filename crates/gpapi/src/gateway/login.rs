@@ -221,7 +221,7 @@ async fn receive_gateway_login(
     if let Some(tls) = crate::error::ServerTlsError::from_request(origin, &err, gp_params.has_client_identity()) {
       return tls;
     }
-    if gp_params.os_profile().client_os() == crate::os_profile::ClientOs::Ios && err.is_authentication_rejection() {
+    if err.is_authentication_rejection() {
       return anyhow::anyhow!(crate::error::AuthenticationRejected);
     }
     anyhow::anyhow!("Gateway login error: {}", err.reason)
@@ -321,10 +321,9 @@ fn log_gateway_login_context(context: Option<&GatewayLoginContext>, client_ip: O
 
 fn parse_issued_authentication(element: &Element, computer: &str) -> anyhow::Result<(String, anyhow::Result<String>)> {
   anyhow::ensure!(element.name == "jnlp", "Gateway login response is not JNLP");
-  anyhow::ensure!(
-    element.attr("status").is_none_or(|status| status == "success"),
-    "Gateway login response rejected authentication"
-  );
+  if element.attr("status").is_some_and(|status| status != "success") {
+    return Err(crate::error::AuthenticationRejected.into());
+  }
   let application = element
     .child("application-desc")
     .ok_or_else(|| anyhow::anyhow!("Gateway login response has no application description"))?;

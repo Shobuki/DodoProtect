@@ -5,6 +5,7 @@ use std::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
   },
+  time::{SystemTime, UNIX_EPOCH},
 };
 
 use gpapi::{
@@ -81,8 +82,13 @@ impl ConnectHandler<'_> {
     let path = cookie_cache_path(self.args)?;
     let host_id = self.os_profile.borrow().host_identity().host_id().to_string();
     let stored = cookie_store::load(&path, server, &host_id)?;
+    if !cookie_cache_matches_user(&stored, self.args.user.as_deref()) {
+      return None;
+    }
+    if stored.last_gateway.trim().is_empty() {
+      return None;
+    }
     if !stored.auth_cookie.can_authenticate_gateway() {
-      cookie_store::clear(&path);
       return None;
     }
     let credential = (&stored.auth_cookie).into();
@@ -101,8 +107,10 @@ impl ConnectHandler<'_> {
         {
           return Some(Err(error));
         }
-        cookie_store::clear(&path);
-        warn!("Cached gateway authentication failed: {error}");
+        // A failed gateway request does not prove that the portal cookie is
+        // invalid. Keep it so a later portal discovery or reconnect can retry
+        // with the same credential instead of forcing another SAML login.
+        warn!("Cached gateway authentication could not be refreshed: {error}");
         return None;
       }
     };
@@ -116,7 +124,7 @@ impl ConnectHandler<'_> {
         server,
         &stored.last_gateway,
         &session.authentication,
-        false,
+        stored.allow_extend_session.unwrap_or(false),
         session.extension_auth,
       )
       .await;
@@ -131,24 +139,100 @@ impl ConnectHandler<'_> {
     }
   }
 
-  pub(super) fn cached_portal_credential(&self, server: &str) -> Option<Credential> {
+  pub(super) fn cached_portal_credential(
+    &self,
+    server: &str,
+    rejected_cookie: Option<&str>,
+  ) -> Option<Credential> {
     if self.args.cookie_on_stdin {
       return None;
     }
     let path = cookie_cache_path(self.args)?;
     let host_id = self.os_profile.borrow().host_identity().host_id().to_string();
-    let stored = cookie_store::load(&path, server, &host_id)?;
-    if !stored.auth_cookie.can_authenticate_gateway() {
-      cookie_store::clear(&path);
-      return None;
+    let stored = cookie_store::load(&path, server, &host_id);
+    if let Some(stored) = stored.as_ref() {
+      if !cookie_cache_matches_user(stored, self.args.user.as_deref()) {
+        return None;
+      }
+      if stored.auth_cookie.can_authenticate_gateway()
+        && !rejected_cookie.is_some_and(|rejected| stored.auth_cookie.user_auth_cookie() == rejected)
+      {
+        info!("Using cached credential for fresh portal discovery");
+        return Some((&stored.auth_cookie).into());
+      }
     }
-    info!("Using cached credential for fresh portal discovery");
-    Some((&stored.auth_cookie).into())
+
+    #[cfg(windows)]
+    {
+      let imported = match gpapi::globalprotect_cookie::import_current_cookie(server) {
+        Ok(imported) => imported,
+        Err(error) => {
+          warn!("GlobalProtect cookie import skipped: {error:#}");
+          None
+        }
+      }?;
+      if !imported_cookie_matches_user(&imported.username, self.args.user.as_deref()) {
+        info!(
+          "Skipping the active GlobalProtect cookie because it belongs to a different account"
+        );
+        return None;
+      }
+      if rejected_cookie.is_some_and(|rejected| imported.user_auth_cookie == rejected) {
+        info!("Skipping the same GlobalProtect cookie after the portal rejected it");
+        return None;
+      }
+      let profile_user = self
+        .args
+        .user
+        .as_deref()
+        .filter(|user| !user.trim().is_empty())
+        .unwrap_or(&imported.username);
+      let auth_cookie = AuthCookieCredential::new(&imported.username, &imported.user_auth_cookie, "empty");
+      let mut stored = stored.unwrap_or_else(|| {
+        cookie_store::StoredCookie::new(
+          server.to_string(),
+          profile_user.to_string(),
+          host_id.clone(),
+          String::new(),
+          auth_cookie.clone(),
+        )
+      });
+      stored.username = profile_user.to_string();
+      stored.auth_cookie = auth_cookie.clone();
+      stored.saved_at = unix_timestamp_secs();
+      if let Err(error) = cookie_store::save(&path, &stored) {
+        warn!(
+          "Failed to save imported GlobalProtect cookie to {}: {error}",
+          path.display()
+        );
+      }
+      info!("Imported the active GlobalProtect cookie into this account's DodoProtect cache");
+      Some((&auth_cookie).into())
+    }
+
+    #[cfg(not(windows))]
+    {
+      let _ = rejected_cookie;
+      None
+    }
   }
 
   pub(super) fn clear_cookie_cache(&self) {
-    if let Some(path) = cookie_cache_path(self.args) {
+    let Some(path) = cookie_cache_path(self.args) else {
+      return;
+    };
+    let host_id = self.os_profile.borrow().host_identity().host_id().to_string();
+    let portal = self.args.server.as_str();
+    let Some(mut stored) = cookie_store::load(&path, portal, &host_id) else {
+      return;
+    };
+    stored.auth_cookie = AuthCookieCredential::new(&stored.username, "empty", "empty");
+    if stored.gateway_auth_cookie.is_none() {
       cookie_store::clear(&path);
+      return;
+    }
+    if let Err(err) = cookie_store::save(&path, &stored) {
+      warn!("Failed to clear the cached portal credential: {err}");
     }
   }
 
@@ -284,7 +368,12 @@ impl ConnectHandler<'_> {
           {
             return Err(error);
           }
-          info!("Portal cookie login failed; using gateway prelogin authentication: {error}");
+          if error.downcast_ref::<gpapi::error::AuthenticationRejected>().is_none() {
+            // A resolver, TLS, or transport failure says nothing about whether
+            // the saved cookie is valid. Do not turn it into an SSO prompt.
+            return Err(error);
+          }
+          info!("Gateway rejected the portal cookie; using gateway prelogin authentication");
         }
       }
     }
@@ -312,17 +401,169 @@ impl ConnectHandler<'_> {
       return;
     }
 
-    let stored = cookie_store::StoredCookie::new(
-      portal.to_string(),
-      auth_cookie.username().to_string(),
-      self.os_profile.borrow().host_identity().host_id().to_string(),
-      gateway.to_string(),
-      auth_cookie.clone(),
-    );
+    let host_id = self.os_profile.borrow().host_identity().host_id().to_string();
+    let requested_user = self.args.user.as_deref().filter(|user| !user.trim().is_empty());
+    let target_user = requested_user.unwrap_or(auth_cookie.username());
+    let mut stored = cookie_store::load(&path, portal, &host_id)
+      .filter(|existing| cookie_cache_matches_user(existing, Some(target_user)))
+      .unwrap_or_else(|| {
+        cookie_store::StoredCookie::new(
+          portal.to_string(),
+          target_user.to_string(),
+          host_id.clone(),
+          gateway.to_string(),
+          auth_cookie.clone(),
+        )
+      });
+    stored.username = target_user.to_string();
+    stored.last_gateway = gateway.to_string();
+    stored.auth_cookie = auth_cookie.clone();
+    stored.saved_at = unix_timestamp_secs();
 
     match cookie_store::save(&path, &stored) {
       Ok(()) => info!("Saved portal cookie cache to {}", path.display()),
       Err(err) => warn!("Failed to save portal cookie cache to {}: {}", path.display(), err),
+    }
+  }
+
+  /// Persist the gateway-issued session cookie so a later connection can resume
+  /// the existing GlobalProtect session without repeating portal or SAML login.
+  fn save_gateway_session_cache(
+    &self,
+    portal: &str,
+    gateway: &str,
+    authentication: &GatewayAuthentication,
+    allow_extend_session: bool,
+  ) {
+    if self.args.cookie_only || authentication.mode() != SessionMode::Tunnel {
+      return;
+    }
+    let Some(path) = cookie_cache_path(self.args) else {
+      return;
+    };
+    let host_id = self.os_profile.borrow().host_identity().host_id().to_string();
+    let username = self
+      .args
+      .user
+      .as_deref()
+      .filter(|user| !user.trim().is_empty())
+      .unwrap_or_default();
+    let mut stored = cookie_store::load(&path, portal, &host_id)
+      .filter(|existing| cookie_cache_matches_user(existing, Some(username)))
+      .unwrap_or_else(|| {
+        cookie_store::StoredCookie::new(
+          portal.to_string(),
+          username.to_string(),
+          host_id.clone(),
+          gateway.to_string(),
+          AuthCookieCredential::new(username, "empty", "empty"),
+        )
+      });
+    if let Some(requested) = self.args.user.as_deref().filter(|user| !user.trim().is_empty()) {
+      stored.username = requested.to_string();
+    }
+    stored.last_gateway = gateway.to_string();
+    stored.gateway_auth_cookie = Some(authentication.cookie().to_string());
+    stored.gateway_connection_type = Some(authentication.connection_type().to_string());
+    stored.allow_extend_session = Some(allow_extend_session);
+    stored.saved_at = unix_timestamp_secs();
+
+    match cookie_store::save(&path, &stored) {
+      Ok(()) => info!("Saved resumable gateway session cache to {}", path.display()),
+      Err(err) => warn!("Failed to save gateway session cache to {}: {}", path.display(), err),
+    }
+  }
+
+  /// Try to continue the last gateway session using the persisted gateway
+  /// cookie. This skips portal prelogin and SAML entirely when the session is
+  /// still valid on the gateway, which is what GlobalProtect does on reconnect.
+  pub(super) async fn try_resume_gateway_session(&self, portal: &str) -> Option<anyhow::Result<()>> {
+    if self.args.cookie_only || self.args.cookie_on_stdin || self.args.as_gateway || self.args.choose_gateway {
+      return None;
+    }
+    let path = cookie_cache_path(self.args)?;
+    let host_id = self.os_profile.borrow().host_identity().host_id().to_string();
+    let mut stored = cookie_store::load(&path, portal, &host_id)?;
+    if !cookie_cache_matches_user(&stored, self.args.user.as_deref()) {
+      return None;
+    }
+    let cookie = stored.gateway_auth_cookie.as_deref()?;
+    let connection_type = stored.gateway_connection_type.as_deref().unwrap_or("tunnel");
+    if connection_type != "tunnel" {
+      return None;
+    }
+    if let Some(requested) = self.args.gateway.as_deref()
+      && !requested.eq_ignore_ascii_case(&stored.last_gateway)
+    {
+      return None;
+    }
+    let authentication = GatewayAuthentication::new(cookie.to_owned(), connection_type.to_owned()).ok()?;
+
+    info!(
+      "Resuming the cached gateway session for {} without re-authentication",
+      stored.last_gateway
+    );
+
+    let mut params = self.build_gp_params();
+    params.set_is_gateway(true);
+    if let Err(error) = params.prepare_client_identity() {
+      return Some(Err(error));
+    }
+    let client = match GatewayLoginClient::new(&stored.last_gateway, params) {
+      Ok(client) => client,
+      Err(error) => return Some(Err(error)),
+    };
+    let credential: Credential = if stored.auth_cookie.can_authenticate_gateway() {
+      (&stored.auth_cookie).into()
+    } else {
+      Credential::AuthCookie(AuthCookieCredential::new(&stored.username, "empty", "empty"))
+    };
+    let extension_auth = SessionExtensionAuth::new(credential, client);
+
+    let result = self
+      .connect_gateway(
+        portal,
+        &stored.last_gateway,
+        &authentication,
+        stored.allow_extend_session.unwrap_or(false),
+        extension_auth,
+      )
+      .await;
+    match result {
+      Ok(()) => Some(Ok(())),
+      Err(error) if self.cancellation.is_cancelled() => Some(Err(error.into_error())),
+      Err(error) => {
+        #[cfg(windows)]
+        let never_established = error
+          .as_error()
+          .downcast_ref::<crate::windows_service::ServiceConnectError>()
+          .map_or_else(|| error.is_before_establishment(), |inner| inner.should_fallback());
+        #[cfg(not(windows))]
+        let never_established = error.is_before_establishment();
+        if never_established {
+          warn!(
+            "Cached gateway session for {} could not be resumed: {}",
+            stored.last_gateway,
+            error.as_error()
+          );
+          stored.gateway_auth_cookie = None;
+          stored.gateway_connection_type = None;
+          stored.allow_extend_session = None;
+          match cookie_store::save(&path, &stored) {
+            Ok(()) => info!(
+              "Discarded the rejected cached gateway cookie for {}; portal and GlobalProtect cookies remain available",
+              stored.last_gateway
+            ),
+            Err(err) => warn!(
+              "Could not discard the rejected cached gateway cookie for {}: {err}",
+              stored.last_gateway
+            ),
+          }
+          None
+        } else {
+          Some(Err(error.into_error()))
+        }
+      }
     }
   }
 
@@ -425,6 +666,8 @@ impl ConnectHandler<'_> {
         "Non-tunnel authentication requires fresh internal portal discovery"
       )));
     }
+
+    self.save_gateway_session_cache(portal, gateway, authentication, allow_extend_session);
 
     #[cfg(windows)]
     if self.args.service {
@@ -785,6 +1028,37 @@ fn direct_gateway_command(gateway: &str) -> String {
   format!("gpauth --gateway {gateway} | sudo gpclient connect {gateway} --as-gateway --cookie-on-stdin")
 }
 
+fn unix_timestamp_secs() -> u64 {
+  SystemTime::now()
+    .duration_since(UNIX_EPOCH)
+    .map(|duration| duration.as_secs())
+    .unwrap_or(0)
+}
+
+fn usernames_match(left: &str, right: &str) -> bool {
+  let left = left.trim();
+  let right = right.trim();
+  !left.is_empty() && !right.is_empty() && left.eq_ignore_ascii_case(right)
+}
+
+fn imported_cookie_matches_user(imported_user: &str, requested_user: Option<&str>) -> bool {
+  let Some(requested_user) = requested_user.filter(|user| !user.trim().is_empty()) else {
+    return true;
+  };
+  usernames_match(imported_user, requested_user)
+}
+
+fn cookie_cache_matches_user(stored: &cookie_store::StoredCookie, requested_user: Option<&str>) -> bool {
+  let Some(requested_user) = requested_user.filter(|user| !user.trim().is_empty()) else {
+    return true;
+  };
+  if !usernames_match(&stored.username, requested_user) {
+    return false;
+  }
+  let cookie_user = stored.auth_cookie.username().trim();
+  cookie_user.is_empty() || usernames_match(cookie_user, requested_user)
+}
+
 pub(super) fn write_pid_file(lock_file: &Path) -> bool {
   let pid = std::process::id();
 
@@ -946,5 +1220,48 @@ mod tests {
       direct_gateway_command("gateway.example.test"),
       "gpauth --gateway gateway.example.test | sudo gpclient connect gateway.example.test --as-gateway --cookie-on-stdin"
     );
+  }
+
+  #[test]
+  fn cached_session_requires_the_requested_username() {
+    let stored = cookie_store::StoredCookie::new(
+      "vpn.example.com".to_string(),
+      "alice".to_string(),
+      "host-1".to_string(),
+      "gw.example.com".to_string(),
+      AuthCookieCredential::new("alice", "user-cookie", "empty"),
+    );
+
+    assert!(cookie_cache_matches_user(&stored, None));
+    assert!(cookie_cache_matches_user(&stored, Some("alice")));
+    assert!(cookie_cache_matches_user(&stored, Some("ALICE")));
+    assert!(!cookie_cache_matches_user(&stored, Some("bob")));
+
+    let unattributed = cookie_store::StoredCookie::new(
+      "vpn.example.com".to_string(),
+      String::new(),
+      "host-1".to_string(),
+      "gw.example.com".to_string(),
+      AuthCookieCredential::new("", "user-cookie", "empty"),
+    );
+    assert!(!cookie_cache_matches_user(&unattributed, Some("alice")));
+
+    let poisoned = cookie_store::StoredCookie::new(
+      "vpn.example.com".to_string(),
+      "bob".to_string(),
+      "host-1".to_string(),
+      "gw.example.com".to_string(),
+      AuthCookieCredential::new("alice", "user-cookie", "empty"),
+    );
+    assert!(!cookie_cache_matches_user(&poisoned, Some("bob")));
+  }
+
+  #[test]
+  fn imported_cookie_rejects_different_username() {
+    assert!(imported_cookie_matches_user("alice", None));
+    assert!(imported_cookie_matches_user("alice", Some("alice")));
+    assert!(imported_cookie_matches_user("alice", Some(" ALICE ")));
+    assert!(!imported_cookie_matches_user("alice", Some("bob")));
+    assert!(!imported_cookie_matches_user("", Some("bob")));
   }
 }

@@ -54,6 +54,16 @@ pub(crate) struct ConnectHandler<'a> {
   background: Option<crate::background::BackgroundWorker>,
 }
 
+fn credential_user_auth_cookie(credential: &gpapi::credential::Credential) -> Option<&str> {
+  match credential {
+    gpapi::credential::Credential::AuthCookie(cookie) => Some(cookie.user_auth_cookie()),
+    gpapi::credential::Credential::Cached(cached) => cached
+      .auth_cookie()
+      .map(gpapi::credential::AuthCookieCredential::user_auth_cookie),
+    gpapi::credential::Credential::Password(_) | gpapi::credential::Credential::Prelogin(_) => None,
+  }
+}
+
 impl<'a> ConnectHandler<'a> {
   pub(crate) fn new(args: &'a ConnectArgs, shared_args: &'a SharedArgs) -> Self {
     warn_deprecated_connect_args(args);
@@ -262,10 +272,11 @@ impl<'a> ConnectHandler<'a> {
       return self.connect_gateway_with_prelogin(server, server, false, None).await;
     }
 
-    if !self.args.cookie_on_stdin
-      && !self.args.choose_gateway
-      && !self.args.auto_gateway
-      && self.args.gateway.is_none()
+    if let Some(result) = self.try_resume_gateway_session(server).await {
+      return result;
+    }
+
+    if !self.args.cookie_on_stdin && !self.args.choose_gateway && !self.args.auto_gateway && self.args.gateway.is_none()
     {
       if let Some(result) = self.try_cached_cookie(server).await {
         return result;
@@ -316,18 +327,44 @@ impl<'a> ConnectHandler<'a> {
       result = prelogin(portal, &gp_params, self.prelogin_options(false)) => result?,
     };
 
-    let cached = self.cached_portal_credential(portal);
-    let cached_config = match cached {
-      Some(cred) => match discover(portal, &cred, &gp_params, &self.cancellation).await {
+    let cached_config = if let Some(cred) = self.cached_portal_credential(portal, None) {
+      match discover(portal, &cred, &gp_params, &self.cancellation).await {
         Ok(config) => Some((cred, config)),
         Err(error) => {
           self.check_cancelled()?;
-          warn!("Cached portal authentication failed: {error}");
+          if error.downcast_ref::<gpapi::error::AuthenticationRejected>().is_none() {
+            // DNS, TLS, and transient network errors must not discard a usable
+            // cookie or turn a connection retry into an interactive login.
+            return Err(error);
+          }
+
+          warn!("Cached portal cookie was rejected; checking for a refreshed GlobalProtect cookie");
+          let rejected_cookie = credential_user_auth_cookie(&cred);
           self.clear_cookie_cache();
-          None
+
+          // A stale DodoProtect cache must not hide a newer PanPUAC cookie
+          // written by the installed GlobalProtect app. Re-read it once before
+          // asking the user to authenticate interactively.
+          match self.cached_portal_credential(portal, rejected_cookie) {
+            Some(refreshed_cred) => match discover(portal, &refreshed_cred, &gp_params, &self.cancellation).await {
+              Ok(config) => Some((refreshed_cred, config)),
+              Err(error) => {
+                self.check_cancelled()?;
+                if error.downcast_ref::<gpapi::error::AuthenticationRejected>().is_some() {
+                  warn!("Refreshed GlobalProtect cookie was rejected; asking for fresh authentication");
+                  self.clear_cookie_cache();
+                  None
+                } else {
+                  return Err(error);
+                }
+              }
+            },
+            None => None,
+          }
         }
-      },
-      None => None,
+      }
+    } else {
+      None
     };
     let (cred, mut portal_config) = match cached_config {
       Some(result) => result,

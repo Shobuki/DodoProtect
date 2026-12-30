@@ -1,10 +1,11 @@
 use std::{
   collections::HashSet,
-  ffi::OsStr,
+  ffi::{OsStr, OsString},
+  fs,
   io::{BufRead, BufReader, Read, Write},
   net::{SocketAddr, TcpStream},
   os::windows::{ffi::OsStrExt, process::CommandExt},
-  path::PathBuf,
+  path::{Path, PathBuf},
   process::{Child, Command, Stdio},
   sync::{
     Arc, Mutex,
@@ -57,6 +58,7 @@ struct ClientState {
   reconnect_attempts: Arc<AtomicU64>,
   broker_failure_detected: Arc<AtomicBool>,
   local_socket_block_detected: Arc<AtomicBool>,
+  gateway_auth_rejected: Arc<AtomicBool>,
   connected: Arc<AtomicBool>,
   network_setup_warning: Arc<AtomicBool>,
   vpn_interface_alias: Arc<Mutex<Option<String>>>,
@@ -83,6 +85,7 @@ impl Default for ClientState {
       reconnect_attempts: Arc::default(),
       broker_failure_detected: Arc::default(),
       local_socket_block_detected: Arc::default(),
+      gateway_auth_rejected: Arc::default(),
       connected: Arc::default(),
       network_setup_warning: Arc::default(),
       vpn_interface_alias: Arc::default(),
@@ -113,6 +116,7 @@ struct ReconnectConfig {
   gateway_mode: String,
   route_mode: String,
   intermediate_hosts: Vec<String>,
+  isolated_sign_in: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -148,6 +152,7 @@ fn start_vpn(
   gateway_mode: String,
   route_mode: String,
   intermediate_hosts: Vec<String>,
+  isolated_sign_in: bool,
 ) -> Result<(), String> {
   let password = Zeroizing::new(password);
   state.diagnostics.record("ui", "connect_clicked", serde_json::json!({}));
@@ -155,6 +160,7 @@ fn start_vpn(
   state.auto_reconnect_pending.store(false, Ordering::Release);
   state.reconnect_attempts.store(0, Ordering::Release);
   state.broker_failure_detected.store(false, Ordering::Release);
+  state.gateway_auth_rejected.store(false, Ordering::Release);
   let result = start_vpn_with_config(
     app,
     state.inner().clone(),
@@ -166,6 +172,7 @@ fn start_vpn(
       gateway_mode,
       route_mode,
       intermediate_hosts,
+      isolated_sign_in,
     },
     false,
   );
@@ -292,6 +299,11 @@ fn start_vpn_with_config(
     .ok_or_else(|| "gpclient.exe has no parent directory".to_owned())?;
   let mut command = Command::new(&executable);
   let lock_file = gpclient_lock_file_path(&state.broker_instance_id, state.connection_number);
+  let cookie_cache = gpclient_cookie_cache_path(
+    config.portal.as_str(),
+    config.username.as_str(),
+    state.connection_number,
+  );
   command.arg("--lock-file").arg(&lock_file);
   command.args([
     "connect",
@@ -305,6 +317,7 @@ fn start_vpn_with_config(
     interface_alias.as_str(),
     "--passwd-on-stdin",
   ]);
+  command.arg("--cookie-cache").arg(&cookie_cache);
   if config.gateway_mode == "manual" {
     command.arg("--windows-gateway-selection");
   } else {
@@ -384,6 +397,7 @@ fn start_vpn_with_config(
     Arc::clone(&state.gateway_choices),
     Arc::clone(&state.reconnect_config),
     Arc::clone(&state.local_socket_block_detected),
+    Arc::clone(&state.gateway_auth_rejected),
     state.diagnostics.clone(),
     app.clone(),
   );
@@ -397,6 +411,7 @@ fn start_vpn_with_config(
     Arc::clone(&state.gateway_choices),
     Arc::clone(&state.reconnect_config),
     Arc::clone(&state.local_socket_block_detected),
+    Arc::clone(&state.gateway_auth_rejected),
     state.diagnostics.clone(),
     app.clone(),
   );
@@ -436,11 +451,185 @@ fn save_saved_profile(
 
 #[tauri::command(rename_all = "camelCase")]
 fn delete_saved_profile(state: State<'_, ClientState>, profile_id: String) -> Result<(), String> {
+  let profile = saved_profiles::find_profile(&profile_id)?;
+  if active_connection_matches(&state, &profile.portal, &profile.username) {
+    return Err("Disconnect this account in this window before deleting it.".to_owned());
+  }
+  clear_account_sessions(&profile.portal, &profile.username)?;
+  let _ = clear_account_browser_profile(&profile.portal, &profile.username);
   saved_profiles::delete_profile(&profile_id)?;
   state
     .diagnostics
     .record("profile", "deleted", serde_json::json!({ "profile_id": profile_id }));
   Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedProfileSession {
+  profile_id: String,
+  has_session: bool,
+}
+
+#[tauri::command]
+fn list_saved_profile_sessions() -> Result<Vec<SavedProfileSession>, String> {
+  Ok(
+    saved_profiles::list_profiles()?
+      .into_iter()
+      .map(|profile| SavedProfileSession {
+        has_session: account_session_files(&profile.portal, &profile.username)
+          .map(|files| !files.is_empty())
+          .unwrap_or(false),
+        profile_id: profile.id,
+      })
+      .collect(),
+  )
+}
+
+fn active_connection_matches(state: &ClientState, portal: &str, username: &str) -> bool {
+  state
+    .reconnect_config
+    .lock()
+    .ok()
+    .and_then(|config| config.as_ref().cloned())
+    .is_some_and(|config| {
+      config.portal.trim().eq_ignore_ascii_case(portal.trim())
+        && config.username.trim().eq_ignore_ascii_case(username.trim())
+    })
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn sign_out_profile(app: AppHandle, state: State<'_, ClientState>, profile_id: String) -> Result<String, String> {
+  let profile = saved_profiles::find_profile(&profile_id)?;
+  if active_connection_matches(&state, &profile.portal, &profile.username) {
+    if let Err(error) = stop_vpn_inner(&app, state.inner())
+      && error != "No VPN connection is running"
+    {
+      return Err(error);
+    }
+  }
+
+  let removed = clear_account_sessions(&profile.portal, &profile.username)?;
+  let browser_note = match clear_account_browser_profile(&profile.portal, &profile.username) {
+    Ok(true) => " The isolated sign-in browser profile was removed.",
+    Ok(false) => "",
+    Err(error) => {
+      let message = format!("{}{}", signed_out_message(&profile.name, removed), error);
+      state.diagnostics.record(
+        "profile",
+        "signed_out",
+        serde_json::json!({ "profile_id": profile.id, "removed_sessions": removed }),
+      );
+      return Ok(message);
+    }
+  };
+  let message = format!("{}{}", signed_out_message(&profile.name, removed), browser_note);
+  state.diagnostics.record(
+    "profile",
+    "signed_out",
+    serde_json::json!({ "profile_id": profile.id, "removed_sessions": removed }),
+  );
+  Ok(message)
+}
+
+fn signed_out_message(name: &str, removed: usize) -> String {
+  if removed == 0 {
+    format!("“{name}” had no stored session on this PC.")
+  } else {
+    format!("Signed out of “{name}”. {removed} stored session file(s) cleared.")
+  }
+}
+
+#[tauri::command]
+fn sign_out_all_profiles(app: AppHandle, state: State<'_, ClientState>) -> Result<String, String> {
+  let has_active_connection = state
+    .reconnect_config
+    .lock()
+    .map_err(|_| "VPN reconnect state is unavailable")?
+    .is_some();
+  if has_active_connection
+    && let Err(error) = stop_vpn_inner(&app, state.inner())
+    && error != "No VPN connection is running"
+  {
+    return Err(error);
+  }
+
+  let files = match fs::read_dir(sessions_directory()) {
+    Ok(entries) => entries
+      .filter_map(Result::ok)
+      .map(|entry| entry.path())
+      .filter(|path| path.extension().is_some_and(|extension| extension == "json"))
+      .filter(|path| {
+        path
+          .file_name()
+          .and_then(OsStr::to_str)
+          .is_some_and(|name| name.ends_with(".cookie.json"))
+      })
+      .collect::<Vec<_>>(),
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+    Err(_) => return Err("Could not read the stored VPN sessions".to_owned()),
+  };
+  let removed = clear_session_files(&files)?;
+
+  let mut browser_warnings = Vec::new();
+  if let Ok(entries) = fs::read_dir(browser_profiles_directory()) {
+    for entry in entries.filter_map(Result::ok) {
+      let path = entry.path();
+      if path.is_dir() && fs::remove_dir_all(&path).is_err() {
+        browser_warnings.push(
+          path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap_or("browser profile")
+            .to_owned(),
+        );
+      }
+    }
+  }
+
+  state.diagnostics.record(
+    "profile",
+    "all_signed_out",
+    serde_json::json!({ "removed_sessions": removed }),
+  );
+  let mut message = format!("Signed out of all saved accounts. {removed} stored session file(s) cleared.");
+  if !browser_warnings.is_empty() {
+    message.push_str(&format!(
+      " Close these isolated browser windows and sign out again to clear them: {}.",
+      browser_warnings.join(", ")
+    ));
+  }
+  Ok(message)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn open_sign_in_url(state: State<'_, ClientState>, url: String) -> Result<String, String> {
+  let url = validate_sign_in_url(&url)?;
+  let config = state
+    .reconnect_config
+    .lock()
+    .map_err(|_| "VPN reconnect state is unavailable")?
+    .clone()
+    .ok_or_else(|| "There is no active sign-in to open".to_owned())?;
+  if let Ok(mut saved) = state.reconnect_config.lock()
+    && let Some(saved) = saved.as_mut()
+  {
+    saved.isolated_sign_in = true;
+  }
+  if open_url_isolated(&url, &config.portal, &config.username).unwrap_or(false) {
+    state
+      .diagnostics
+      .record("auth", "browser_signin_isolated_browser_opened", serde_json::json!({}));
+    return Ok("Opened the sign-in link in an isolated browser profile.".to_owned());
+  }
+  open_url(&url).map_err(|error| format!("Could not open the sign-in link: {error}"))?;
+  state
+    .diagnostics
+    .record("auth", "browser_signin_browser_opened", serde_json::json!({}));
+  Ok(
+    "No supported browser was found for the isolated profile; opened the link in the default browser. Use a private window for a different account."
+      .to_owned(),
+  )
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -452,6 +641,7 @@ fn start_saved_vpn(
   gateway_mode: String,
   route_mode: String,
   intermediate_hosts: Vec<String>,
+  isolated_sign_in: bool,
 ) -> Result<(), String> {
   let (profile, password) = saved_profiles::load_profile(&profile_id)?;
   state.diagnostics.record(
@@ -469,6 +659,7 @@ fn start_saved_vpn(
     gateway_mode,
     route_mode,
     intermediate_hosts,
+    isolated_sign_in,
   )
 }
 
@@ -585,15 +776,24 @@ fn ensure_gpservice_running(state: &ClientState, app: AppHandle) -> Result<(), S
     "stderr",
     app.clone(),
     Arc::clone(&state.local_socket_block_detected),
+    Arc::clone(&state.gateway_auth_rejected),
     state.diagnostics.clone(),
   );
 
   let (ready_tx, ready_rx) = mpsc::sync_channel(1);
   let diagnostics = state.diagnostics.clone();
   let local_socket_block_detected = Arc::clone(&state.local_socket_block_detected);
+  let gateway_auth_rejected = Arc::clone(&state.gateway_auth_rejected);
   let ready_app = app.clone();
   thread::spawn(move || {
-    wait_for_gpservice_ready(stdout, ready_tx, ready_app, local_socket_block_detected, diagnostics)
+    wait_for_gpservice_ready(
+      stdout,
+      ready_tx,
+      ready_app,
+      local_socket_block_detected,
+      gateway_auth_rejected,
+      diagnostics,
+    )
   });
   match ready_rx.recv_timeout(Duration::from_secs(15)) {
     Ok(Ok(())) => {
@@ -637,6 +837,7 @@ fn wait_for_gpservice_ready<R: Read + Send + 'static>(
   ready: mpsc::SyncSender<Result<(), String>>,
   app: AppHandle,
   local_socket_block_detected: Arc<AtomicBool>,
+  gateway_auth_rejected: Arc<AtomicBool>,
   diagnostics: Diagnostics,
 ) {
   let mut reader = BufReader::new(stdout);
@@ -647,6 +848,7 @@ fn wait_for_gpservice_ready<R: Read + Send + 'static>(
       line.as_bytes(),
       false,
       &local_socket_block_detected,
+      &gateway_auth_rejected,
       &diagnostics,
     );
   }) {
@@ -655,7 +857,14 @@ fn wait_for_gpservice_ready<R: Read + Send + 'static>(
       // Keep the pipe's reader alive after READY. The broker gives its stdout
       // handle to OpenConnect's vpnc-script child, so dropping it here causes
       // Windows Script Host output to hit a broken pipe during VPN setup.
-      spawn_service_output_reader(reader, "stdout", app, local_socket_block_detected, diagnostics);
+      spawn_service_output_reader(
+        reader,
+        "stdout",
+        app,
+        local_socket_block_detected,
+        gateway_auth_rejected,
+        diagnostics,
+      );
       let _ = ready.send(Ok(()));
     }
     Err(error) => {
@@ -789,6 +998,7 @@ fn spawn_service_output_reader<R: Read + Send + 'static>(
   stream: &'static str,
   app: AppHandle,
   local_socket_block_detected: Arc<AtomicBool>,
+  gateway_auth_rejected: Arc<AtomicBool>,
   diagnostics: Diagnostics,
 ) {
   thread::spawn(move || {
@@ -806,6 +1016,7 @@ fn spawn_service_output_reader<R: Read + Send + 'static>(
               &line,
               truncated,
               &local_socket_block_detected,
+              &gateway_auth_rejected,
               &diagnostics,
             );
           }
@@ -830,6 +1041,7 @@ fn spawn_service_output_reader<R: Read + Send + 'static>(
             &line,
             truncated,
             &local_socket_block_detected,
+            &gateway_auth_rejected,
             &diagnostics,
           );
           line.clear();
@@ -850,6 +1062,7 @@ fn emit_service_line(
   bytes: &[u8],
   truncated: bool,
   local_socket_block_detected: &AtomicBool,
+  gateway_auth_rejected: &AtomicBool,
   diagnostics: &Diagnostics,
 ) {
   let mut line = String::from_utf8_lossy(bytes).trim_end().to_owned();
@@ -863,6 +1076,9 @@ fn emit_service_line(
       "windows_socket_block_detected",
       serde_json::json!({ "process": "gpservice" }),
     );
+  }
+  if is_auth_cookie_rejection_line(&line) && !gateway_auth_rejected.swap(true, Ordering::AcqRel) {
+    diagnostics.record("auth", "gateway_auth_cookie_rejected", serde_json::json!({ "source": "gpservice" }));
   }
   diagnostics.output_line("gpservice", stream, &line);
   record_service_diagnostic_line(diagnostics, &line);
@@ -910,7 +1126,14 @@ fn is_windows_socket_block_line(line: &str) -> bool {
   let line = line.to_ascii_lowercase();
   line.contains("os error 10013")
     || line.contains("code: 10013")
+    || line.contains("operation not permitted")
+    || line.contains("permission denied")
     || line.contains("forbidden by its access permissions")
+}
+
+fn is_auth_cookie_rejection_line(line: &str) -> bool {
+  let line = line.to_ascii_lowercase();
+  line.contains("invalid authentication cookie") || line.contains("auth-failed-invalid-cookie")
 }
 
 fn stop_child(child: &Arc<Mutex<Child>>) {
@@ -971,6 +1194,134 @@ fn gpclient_lock_file_path(instance_id: &str, connection_number: u64) -> PathBuf
     .join("instances")
     .join(instance_id)
     .join(format!("gpclient-{connection_number}.lock"))
+}
+
+fn local_app_data_directory() -> PathBuf {
+  std::env::var_os("LOCALAPPDATA")
+    .map(PathBuf::from)
+    .unwrap_or_else(std::env::temp_dir)
+    .join("DodoProtect")
+}
+
+fn sessions_directory() -> PathBuf {
+  local_app_data_directory().join("sessions")
+}
+
+fn browser_profiles_directory() -> PathBuf {
+  local_app_data_directory().join("browser-profiles")
+}
+
+fn account_session_identity(portal: &str, username: &str) -> String {
+  format!(
+    "{}-{:016x}",
+    cache_identity_component(portal),
+    stable_identity_hash(username.trim().to_ascii_lowercase().as_str())
+  )
+}
+
+fn account_session_prefix(portal: &str, username: &str) -> String {
+  format!("{}-", account_session_identity(portal, username))
+}
+
+fn gpclient_cookie_cache_path(portal: &str, username: &str, connection_number: u64) -> PathBuf {
+  sessions_directory().join(format!(
+    "{}-{connection_number}.cookie.json",
+    account_session_identity(portal, username)
+  ))
+}
+
+fn account_browser_profile_path(portal: &str, username: &str) -> PathBuf {
+  browser_profiles_directory().join(account_session_identity(portal, username))
+}
+
+fn account_session_files(portal: &str, username: &str) -> Result<Vec<PathBuf>, String> {
+  account_session_files_in(&sessions_directory(), &account_session_prefix(portal, username))
+}
+
+fn account_session_files_in(directory: &Path, prefix: &str) -> Result<Vec<PathBuf>, String> {
+  let entries = match fs::read_dir(directory) {
+    Ok(entries) => entries,
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(_) => return Err("Could not read the stored VPN sessions".to_owned()),
+  };
+  let mut files = Vec::new();
+  for entry in entries {
+    let entry = entry.map_err(|_| "Could not read the stored VPN sessions".to_owned())?;
+    let name = entry.file_name();
+    let Some(name) = name.to_str() else {
+      continue;
+    };
+    if name.starts_with(prefix) && name.ends_with(".cookie.json") {
+      files.push(entry.path());
+    }
+  }
+  files.sort();
+  Ok(files)
+}
+
+fn clear_account_sessions(portal: &str, username: &str) -> Result<usize, String> {
+  let files = account_session_files(portal, username)?;
+  clear_session_files(&files)
+}
+
+fn clear_session_files(files: &[PathBuf]) -> Result<usize, String> {
+  let mut removed = 0;
+  let mut failures = Vec::new();
+  for path in files {
+    match fs::remove_file(path) {
+      Ok(()) => removed += 1,
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+      Err(_) => failures.push(path.file_name().and_then(OsStr::to_str).unwrap_or("session").to_owned()),
+    }
+  }
+  if failures.is_empty() {
+    Ok(removed)
+  } else {
+    Err(format!(
+      "Could not remove {} stored session file(s): {}",
+      failures.len(),
+      failures.join(", ")
+    ))
+  }
+}
+
+fn clear_account_browser_profile(portal: &str, username: &str) -> Result<bool, String> {
+  let path = account_browser_profile_path(portal, username);
+  match fs::remove_dir_all(&path) {
+    Ok(()) => Ok(true),
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+    Err(_) => Err(
+      "The isolated sign-in browser profile is still in use. Close that browser window and sign out again.".to_owned(),
+    ),
+  }
+}
+
+fn cache_identity_component(value: &str) -> String {
+  let component: String = value
+    .chars()
+    .take(64)
+    .map(|character| {
+      if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
+        character.to_ascii_lowercase()
+      } else {
+        '_'
+      }
+    })
+    .collect();
+  if component.is_empty() {
+    "portal".to_owned()
+  } else {
+    component
+  }
+}
+
+fn stable_identity_hash(value: &str) -> u64 {
+  let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+  for byte in value.as_bytes() {
+    hash ^= u64::from(*byte);
+    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+  }
+  hash
 }
 
 fn connection_proxy_port(number: u64) -> u16 {
@@ -1165,6 +1516,10 @@ fn submit_callback_to_process(process: &Arc<Mutex<Option<Arc<Mutex<Child>>>>>, c
 
 #[tauri::command]
 fn stop_vpn(app: AppHandle, state: State<'_, ClientState>) -> Result<(), String> {
+  stop_vpn_inner(&app, state.inner())
+}
+
+fn stop_vpn_inner(app: &AppHandle, state: &ClientState) -> Result<(), String> {
   let child = state
     .process
     .lock()
@@ -1184,7 +1539,7 @@ fn stop_vpn(app: AppHandle, state: State<'_, ClientState>) -> Result<(), String>
       if let Ok(mut password) = state.pending_password.lock() {
         password.take();
       }
-      emit_status(&app, &state.diagnostics, "disconnected");
+      emit_status(app, &state.diagnostics, "disconnected");
       return Ok(());
     }
     return Err("No VPN connection is running".to_owned());
@@ -1242,7 +1597,7 @@ fn stop_vpn(app: AppHandle, state: State<'_, ClientState>) -> Result<(), String>
   if let Ok(mut config) = state.reconnect_config.lock() {
     config.take();
   }
-  stop_socks_proxy_state(state.inner());
+  stop_socks_proxy_state(state);
   let _ = app.emit("gpclient-proxy-status", "stopped");
   let _ = state.pending_password.lock().map(|mut value| value.take());
   Ok(())
@@ -1403,6 +1758,62 @@ fn stop_socks_proxy_state(state: &ClientState) {
   }
 }
 
+#[tauri::command(rename_all = "camelCase")]
+fn launch_chrome_proxy(state: State<'_, ClientState>, url: Option<String>) -> Result<String, String> {
+  if !state.connected.load(Ordering::Acquire) {
+    state.diagnostics.record(
+      "proxy",
+      "chrome_intranet_launch_rejected",
+      serde_json::json!({ "reason": "vpn_not_connected" }),
+    );
+    return Err("Connect the VPN before opening Chrome".to_owned());
+  }
+  let proxy_address = state
+    .socks_proxy
+    .lock()
+    .map_err(|_| "SOCKS5 proxy state is unavailable")?
+    .as_ref()
+    .map(|proxy| proxy.address().to_string())
+    .ok_or_else(|| "Start Chrome's VPN route before opening Chrome".to_owned())?;
+  let target_url = match url.as_deref().map(str::trim) {
+    None | Some("") => None,
+    Some(value) => Some(validate_sign_in_url(value).map_err(|_| "Start URL must begin with http:// or https://")?),
+  };
+  let chrome_path = program_file_candidates(&[r"Google\Chrome\Application\chrome.exe"])
+    .into_iter()
+    .next()
+    .ok_or_else(|| "Google Chrome was not found on this computer".to_owned())?;
+  let profile = browser_profiles_directory().join(format!("chrome-intranet-{}", state.connection_number));
+  fs::create_dir_all(&profile)
+    .map_err(|error| format!("Could not create the dedicated Chrome profile: {error}"))?;
+  let mut arguments = vec![
+    OsString::from(format!("--user-data-dir={}", profile.display())),
+    OsString::from(format!("--proxy-server=socks5://{proxy_address}")),
+    OsString::from("--no-first-run"),
+    OsString::from("--no-default-browser-check"),
+    OsString::from("--new-window"),
+  ];
+  if let Some(target_url) = target_url.as_ref() {
+    arguments.push(OsString::from(target_url));
+  }
+  Command::new(&chrome_path)
+    .args(arguments)
+    .spawn()
+    .map_err(|error| format!("Could not launch Chrome: {error}"))?;
+  state.diagnostics.record(
+    "proxy",
+    "chrome_intranet_launched",
+    serde_json::json!({
+      "proxy": proxy_address,
+      "profile": profile.display().to_string(),
+      "has_start_url": target_url.is_some(),
+    }),
+  );
+  Ok(format!(
+    "Opened dedicated Chrome using socks5://{proxy_address}."
+  ))
+}
+
 #[tauri::command]
 fn refresh_sign_in(app: AppHandle, state: State<'_, ClientState>) -> Result<(), String> {
   if state.connected.load(Ordering::Acquire) {
@@ -1430,6 +1841,30 @@ fn refresh_sign_in(app: AppHandle, state: State<'_, ClientState>) -> Result<(), 
   state.reconnect_attempts.store(0, Ordering::Release);
   state.reconnect_loop_active.store(true, Ordering::Release);
   start_vpn_with_config(app, state.inner().clone(), config, false)
+}
+
+#[tauri::command]
+fn refresh_sign_in_isolated(app: AppHandle, state: State<'_, ClientState>) -> Result<(), String> {
+  let account = {
+    let mut config = state
+      .reconnect_config
+      .lock()
+      .map_err(|_| "VPN reconnect state is unavailable".to_owned())?;
+    let config = config
+      .as_mut()
+      .ok_or_else(|| "There is no active sign-in to refresh".to_owned())?;
+    config.isolated_sign_in = true;
+    (config.portal.clone(), config.username.clone())
+  };
+  if let Err(error) = clear_account_browser_profile(&account.0, &account.1) {
+    return Err(format!(
+      "{error} Close the isolated sign-in browser window, then try again."
+    ));
+  }
+  state
+    .diagnostics
+    .record("auth", "fresh_isolated_signin_link_requested", serde_json::json!({}));
+  refresh_sign_in(app, state)
 }
 
 fn validate_start_fields(portal: &str, username: &str, password: &str) -> Result<(), String> {
@@ -1694,6 +2129,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
   gateway_choices: Arc<Mutex<Vec<GatewayChoice>>>,
   reconnect_config: Arc<Mutex<Option<ReconnectConfig>>>,
   local_socket_block_detected: Arc<AtomicBool>,
+  gateway_auth_rejected: Arc<AtomicBool>,
   diagnostics: Diagnostics,
   app: AppHandle,
 ) {
@@ -1717,6 +2153,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
               &gateway_choices,
               &reconnect_config,
               &local_socket_block_detected,
+              &gateway_auth_rejected,
               &diagnostics,
               &app,
             );
@@ -1747,6 +2184,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
             &gateway_choices,
             &reconnect_config,
             &local_socket_block_detected,
+            &gateway_auth_rejected,
             &diagnostics,
             &app,
           );
@@ -1773,6 +2211,7 @@ fn process_output_line(
   gateway_choices: &Arc<Mutex<Vec<GatewayChoice>>>,
   reconnect_config: &Arc<Mutex<Option<ReconnectConfig>>>,
   local_socket_block_detected: &AtomicBool,
+  gateway_auth_rejected: &AtomicBool,
   diagnostics: &Diagnostics,
   app: &AppHandle,
 ) {
@@ -1781,6 +2220,9 @@ fn process_output_line(
     line.push_str(" … [line truncated]");
   }
   diagnostics.output_line("gpclient", stream, &line);
+  if is_auth_cookie_rejection_line(&line) && !gateway_auth_rejected.swap(true, Ordering::AcqRel) {
+    diagnostics.record("auth", "gateway_auth_cookie_rejected", serde_json::json!({ "source": "gpclient" }));
+  }
   if is_windows_socket_block_line(&line) {
     local_socket_block_detected.store(true, Ordering::Release);
     diagnostics.record(
@@ -1836,6 +2278,9 @@ fn process_output_line(
     && let Some(status) = tunnel_phase_status(phase.trim())
   {
     connected.store(status == "connected", Ordering::Release);
+    if status == "connected" {
+      gateway_auth_rejected.store(false, Ordering::Release);
+    }
     let status = if status == "connected" && network_setup_warning.load(Ordering::Acquire) {
       "connected-with-warning"
     } else {
@@ -1871,13 +2316,30 @@ fn process_output_line(
       serde_json::json!({ "local_callback_listener": url.contains("127.0.0.1") || url.contains("localhost") }),
     );
     let _ = app.emit("gpclient-auth-url", url.clone());
-    match open_url(&url) {
-      Ok(()) => diagnostics.record("auth", "browser_signin_browser_opened", serde_json::json!({})),
-      Err(error) => diagnostics.record(
+    let active = reconnect_config.lock().ok().and_then(|config| config.as_ref().cloned());
+    let isolated = active.as_ref().is_some_and(|config| config.isolated_sign_in);
+    let isolated_opened = isolated
+      && active
+        .as_ref()
+        .is_some_and(|config| open_url_isolated(&url, &config.portal, &config.username).unwrap_or(false));
+    if isolated_opened {
+      diagnostics.record("auth", "browser_signin_isolated_browser_opened", serde_json::json!({}));
+    } else if isolated {
+      diagnostics.record(
         "auth",
-        "browser_signin_browser_open_failed",
-        serde_json::json!({ "error": error.to_string() }),
-      ),
+        "browser_signin_isolated_browser_unavailable",
+        serde_json::json!({}),
+      );
+    }
+    if !isolated_opened {
+      match open_url(&url) {
+        Ok(()) => diagnostics.record("auth", "browser_signin_browser_opened", serde_json::json!({})),
+        Err(error) => diagnostics.record(
+          "auth",
+          "browser_signin_browser_open_failed",
+          serde_json::json!({ "error": error.to_string() }),
+        ),
+      }
     }
     emit_status(app, diagnostics, "waiting-for-saml");
   }
@@ -1895,6 +2357,7 @@ fn process_output_line(
   if is_tunnel_ready_line(&line) {
     diagnostics.record("vpn", "tunnel_ready", serde_json::json!({}));
     connected.store(true, Ordering::Release);
+    gateway_auth_rejected.store(false, Ordering::Release);
     let status = if network_setup_warning.load(Ordering::Acquire) {
       "connected-with-warning"
     } else {
@@ -1982,6 +2445,57 @@ mod tests {
   }
 
   #[test]
+  fn cookie_cache_paths_are_stable_and_scoped_by_account_and_window() {
+    let baseline = gpclient_cookie_cache_path("sasa.telkomsel.co.id", "alice", 1);
+    assert_eq!(baseline, gpclient_cookie_cache_path("sasa.telkomsel.co.id", "ALICE", 1));
+    assert_ne!(baseline, gpclient_cookie_cache_path("sasa.telkomsel.co.id", "bob", 1));
+    assert_ne!(baseline, gpclient_cookie_cache_path("sasa.telkomsel.co.id", "alice", 2));
+    assert_ne!(baseline, gpclient_cookie_cache_path("other.example.com", "alice", 1));
+    let baseline = baseline.to_string_lossy();
+    assert!(baseline.contains("sasa.telkomsel.co.id-"));
+    assert!(baseline.ends_with("-1.cookie.json"));
+  }
+
+  #[test]
+  fn cookie_cache_identity_is_sanitized() {
+    assert_eq!(cache_identity_component("VPN.Example.com:443"), "vpn.example.com_443");
+    assert_eq!(cache_identity_component(""), "portal");
+  }
+
+  #[test]
+  fn session_cleanup_only_removes_matching_account_files() {
+    let directory = std::env::temp_dir().join(format!("dodoprotect-session-test-{}", Uuid::new_v4()));
+    fs::create_dir_all(&directory).unwrap();
+    let prefix = account_session_prefix("vpn.example.com", "alice");
+    let matching = directory.join(format!("{prefix}1.cookie.json"));
+    let other = directory.join(format!(
+      "{}-1.cookie.json",
+      account_session_prefix("vpn.example.com", "bob")
+    ));
+    fs::write(&matching, b"{}").unwrap();
+    fs::write(&other, b"{}").unwrap();
+
+    let files = account_session_files_in(&directory, &prefix).unwrap();
+    assert_eq!(files, vec![matching.clone()]);
+    assert_eq!(clear_session_files(&files).unwrap(), 1);
+    assert!(!matching.exists());
+    assert!(other.exists());
+
+    fs::remove_dir_all(&directory).unwrap();
+  }
+
+  #[test]
+  fn sign_in_url_validation_accepts_only_http_links() {
+    assert_eq!(
+      validate_sign_in_url(" https://portal.example.com/auth?token=1 ").unwrap(),
+      "https://portal.example.com/auth?token=1"
+    );
+    assert!(validate_sign_in_url("http://127.0.0.1:4443/auth").is_ok());
+    assert!(validate_sign_in_url("file:///C:/Windows/System32/calc.exe").is_err());
+    assert!(validate_sign_in_url("https://portal.example.com/\nmalformed").is_err());
+  }
+
+  #[test]
   fn session_info_marks_tunnel_ready() {
     assert!(is_tunnel_ready_line("VPN session info: connected to gateway"));
     assert!(is_tunnel_ready_line("[INFO] Connected to VPN, pipe_fd: 12"));
@@ -2046,7 +2560,19 @@ fn spawn_process_monitor(child: Arc<Mutex<Child>>, state: ClientState, app: AppH
             );
             break;
           }
-          let reconnect_config = if state.reconnect_loop_active.load(Ordering::Acquire) && !expected_exit {
+          let gateway_auth_rejected = state.gateway_auth_rejected.swap(false, Ordering::AcqRel);
+          let refresh_failed_after_gateway_rejection = gateway_auth_rejected && !was_connected && !expected_exit;
+          if refresh_failed_after_gateway_rejection {
+            state.diagnostics.record(
+              "vpn",
+              "automatic_reconnect_stopped_after_auth_rejection",
+              serde_json::json!({ "reason": "gateway_auth_cookie_rejected_and_refresh_failed" }),
+            );
+          }
+          let reconnect_config = if state.reconnect_loop_active.load(Ordering::Acquire)
+            && !expected_exit
+            && !refresh_failed_after_gateway_rejection
+          {
             state.reconnect_config.lock().ok().and_then(|config| config.clone())
           } else {
             None
@@ -2056,7 +2582,7 @@ fn spawn_process_monitor(child: Arc<Mutex<Child>>, state: ClientState, app: AppH
             let reason = if broker_failed {
               "gpservice_exited"
             } else if local_socket_blocked {
-              "windows_socket_block_10013"
+              "windows_socket_permission_denied"
             } else if was_connected {
               "unexpected_vpn_process_exit"
             } else {
@@ -2066,15 +2592,27 @@ fn spawn_process_monitor(child: Arc<Mutex<Child>>, state: ClientState, app: AppH
           } else {
             state.reconnect_loop_active.store(false, Ordering::Release);
             state.reconnect_attempts.store(0, Ordering::Release);
-            emit_status(
-              &app,
-              &state.diagnostics,
-              if status.success() || expected_exit {
-                "disconnected"
-              } else {
-                "failed"
-              },
-            );
+            state.auto_reconnect_pending.store(false, Ordering::Release);
+            if refresh_failed_after_gateway_rejection {
+              emit_status(&app, &state.diagnostics, "failed");
+              let _ = app.emit(
+                "gpclient-output",
+                OutputEvent {
+                  stream: "stderr",
+                  line: "The gateway rejected the saved authentication cookie and refresh failed. Automatic reconnect stopped; sign in again to reconnect.".to_owned(),
+                },
+              );
+            } else {
+              emit_status(
+                &app,
+                &state.diagnostics,
+                if status.success() || expected_exit {
+                  "disconnected"
+                } else {
+                  "failed"
+                },
+              );
+            }
           }
           let _ = app.emit("gpclient-exit", status.code());
           break;
@@ -2134,8 +2672,8 @@ fn schedule_automatic_reconnect(state: ClientState, app: AppHandle, config: Reco
     }),
   );
   emit_status(&app, &state.diagnostics, "reconnecting");
-  let block_detail = if reason == "windows_socket_block_10013" {
-    " Windows reported socket error 10013; retries will continue, but a local network filter may keep blocking them."
+  let block_detail = if reason == "windows_socket_permission_denied" {
+    " Windows denied access to a VPN socket; a local network filter or endpoint security policy may keep blocking the connection."
   } else {
     ""
   };
@@ -2219,6 +2757,68 @@ fn open_url(url: &str) -> std::io::Result<()> {
     return Err(std::io::Error::last_os_error());
   }
   Ok(())
+}
+
+fn validate_sign_in_url(url: &str) -> Result<String, String> {
+  let url = url.trim();
+  if url.len() > 8192
+    || url.chars().any(char::is_control)
+    || !(url.starts_with("https://") || url.starts_with("http://"))
+  {
+    return Err("The sign-in link is invalid".to_owned());
+  }
+  Ok(url.to_owned())
+}
+
+fn open_url_isolated(url: &str, portal: &str, username: &str) -> Result<bool, String> {
+  let profile = account_browser_profile_path(portal, username);
+  fs::create_dir_all(&profile).map_err(|error| format!("Could not create the isolated browser profile: {error}"))?;
+  for (executable, arguments) in isolated_browser_launches(url, &profile) {
+    if Command::new(&executable).args(arguments).spawn().is_ok() {
+      return Ok(true);
+    }
+  }
+  Ok(false)
+}
+
+fn isolated_browser_launches(url: &str, profile: &Path) -> Vec<(PathBuf, Vec<OsString>)> {
+  let mut launches = Vec::new();
+  let user_data = OsString::from(format!("--user-data-dir={}", profile.display()));
+  let chromium_arguments = |url: &str| {
+    vec![
+      user_data.clone(),
+      OsString::from("--no-first-run"),
+      OsString::from("--no-default-browser-check"),
+      OsString::from("--new-window"),
+      OsString::from(url),
+    ]
+  };
+  for executable in program_file_candidates(&[r"Microsoft\Edge\Application\msedge.exe"]) {
+    launches.push((executable, chromium_arguments(url)));
+  }
+  for executable in program_file_candidates(&[r"Google\Chrome\Application\chrome.exe"]) {
+    launches.push((executable, chromium_arguments(url)));
+  }
+  for executable in program_file_candidates(&[r"Mozilla Firefox\firefox.exe"]) {
+    launches.push((executable, vec![OsString::from("-private-window"), OsString::from(url)]));
+  }
+  launches
+}
+
+fn program_file_candidates(relative_paths: &[&str]) -> Vec<PathBuf> {
+  let mut candidates = Vec::new();
+  for variable in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+    let Some(base) = std::env::var_os(variable).map(PathBuf::from) else {
+      continue;
+    };
+    for relative_path in relative_paths {
+      let path = base.join(relative_path);
+      if path.is_file() {
+        candidates.push(path);
+      }
+    }
+  }
+  candidates
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -2432,6 +3032,10 @@ pub fn run() {
       list_saved_profiles,
       save_saved_profile,
       delete_saved_profile,
+      list_saved_profile_sessions,
+      sign_out_profile,
+      sign_out_all_profiles,
+      open_sign_in_url,
       submit_callback,
       submit_gateway_choice,
       update_tunnel_routing,
@@ -2439,7 +3043,9 @@ pub fn run() {
       cancel_sign_in,
       start_socks_proxy,
       stop_socks_proxy,
+      launch_chrome_proxy,
       refresh_sign_in,
+      refresh_sign_in_isolated,
       diagnostic_log_path,
       open_diagnostic_log_folder,
       request_firewall_access,

@@ -194,7 +194,10 @@ pub async fn retrieve_config(
 
   info!("Retrieve the portal config, user_agent: {}", gp_params.user_agent());
   info!("Portal config request params: {}", redact_form_params(&body_pairs));
-  info!("Portal config request started: host={}", server_url.host_str().unwrap_or("unknown"));
+  info!(
+    "Portal config request started: host={}",
+    server_url.host_str().unwrap_or("unknown")
+  );
 
   let res_xml = tokio::select! {
     biased;
@@ -213,7 +216,7 @@ pub async fn retrieve_config(
         if let Some(tls) = ServerTlsError::from_request(&server_url, &err, gp_params.has_client_identity()) {
           return Err(tls);
         }
-        if gp_params.os_profile().client_os() == crate::os_profile::ClientOs::Ios && err.is_authentication_rejection() {
+        if err.is_authentication_rejection() {
           return Err(anyhow::anyhow!(crate::error::AuthenticationRejected));
         }
         if err.status == StatusCode::NOT_FOUND {

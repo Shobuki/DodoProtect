@@ -147,7 +147,7 @@ pub(super) fn spawn(
                     }
                   }
                 } else {
-                  run_tunnel(
+                  if let Some(reason) = run_tunnel(
                     attempt,
                     &prepared,
                     guard,
@@ -156,7 +156,10 @@ pub(super) fn spawn(
                     cancellation.clone(),
                     events.clone(),
                   )
-                  .await;
+                  .await
+                  {
+                    failure = Some(reason);
+                  }
                 }
               }
               Ok(Err(error)) => {
@@ -322,9 +325,9 @@ async fn run_tunnel(
   sessions: &mut gpapi::session::desktop::GatewaySessions,
   cancellation: CancellationToken,
   events: mpsc::Sender<LifecycleEvent>,
-) {
+) -> Option<String> {
   if cancellation.is_cancelled() {
-    return;
+    return None;
   }
   let monitor = gptunnel::TunnelMonitor::attach(prepared.vpn.clone());
   if events
@@ -337,7 +340,7 @@ async fn run_tunnel(
     .is_err()
   {
     monitor.stop().await;
-    return;
+    return None;
   }
   let vpn = prepared.vpn.clone();
   // The native tunnel keeps its reconnect endpoint and cookie current and owns
@@ -363,12 +366,19 @@ async fn run_tunnel(
       },
     }
   };
-  match result {
-    Ok(0 | -4) => {}
-    Ok(code) => warn!("Tunnel worker exited with status {code}"),
-    Err(error) => warn!("Tunnel worker failed: {error}"),
-  }
+  let failure = match result {
+    Ok(0 | -4) => None,
+    Ok(code) => {
+      warn!("Tunnel worker exited with status {code}");
+      Some(format!("VPN tunnel worker exited with status {code}"))
+    }
+    Err(error) => {
+      warn!("Tunnel worker failed: {error}");
+      Some(format!("VPN tunnel worker failed: {error}"))
+    }
+  };
   monitor.stop().await;
+  if cancellation.is_cancelled() { None } else { failure }
 }
 
 pub(super) fn stop_for_revoked_approval(lifecycle: &LifecycleHandle, cancellation: &CancellationToken) {

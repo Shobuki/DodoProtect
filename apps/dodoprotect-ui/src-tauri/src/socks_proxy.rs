@@ -2,6 +2,7 @@ use std::{
   io,
   net::{IpAddr, SocketAddr},
   os::windows::io::AsRawSocket,
+  slice,
   sync::{Arc, mpsc::sync_channel},
   thread,
 };
@@ -14,10 +15,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use windows_sys::Win32::{
-  NetworkManagement::IpHelper::{GetBestInterfaceEx, GetIfEntry2, MIB_IF_ROW2},
+  NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2},
   Networking::WinSock::{
-    AF_INET, AF_INET6, IN_ADDR, IN_ADDR_0, IN6_ADDR, IN6_ADDR_0, IP_UNICAST_IF, IPPROTO_IP, IPPROTO_IPV6,
-    IPV6_UNICAST_IF, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_INET, SOCKET_ERROR, WSAGetLastError, setsockopt,
+    IP_UNICAST_IF, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF, SOCKET_ERROR, WSAGetLastError, setsockopt,
   },
 };
 
@@ -263,32 +263,21 @@ async fn handle_client(mut client: TcpStream, vpn_interface_alias: &str, diagnos
     },
   };
 
-  let mut reached_vpn_route = false;
+  let interface_index = match interface_index_for_alias(vpn_interface_alias) {
+    Ok(interface_index) => interface_index,
+    Err(error) => {
+      diagnostics.record(
+        "proxy",
+        "socks5_interface_lookup_failed",
+        serde_json::json!({ "interface": vpn_interface_alias, "error": error.to_string() }),
+      );
+      send_reply(&mut client, SOCKS5_NETWORK_UNREACHABLE).await?;
+      return Ok(());
+    }
+  };
+
   let mut last_reply = SOCKS5_HOST_UNREACHABLE;
   for destination in destinations {
-    let interface_index = match best_wintun_route(destination.ip(), vpn_interface_alias) {
-      Ok(Some(interface_index)) => interface_index,
-      Ok(None) => {
-        diagnostics.record(
-          "proxy",
-          "socks5_destination_blocked",
-          serde_json::json!({
-            "destination": destination.to_string(),
-            "reason": "best_route_is_not_this_vpn_interface",
-          }),
-        );
-        continue;
-      }
-      Err(error) => {
-        diagnostics.record(
-          "proxy",
-          "socks5_route_lookup_failed",
-          serde_json::json!({ "destination": destination.to_string(), "error": error.to_string() }),
-        );
-        continue;
-      }
-    };
-    reached_vpn_route = true;
     let socket = if destination.is_ipv4() {
       TcpSocket::new_v4()
     } else {
@@ -366,19 +355,11 @@ async fn handle_client(mut client: TcpStream, vpn_interface_alias: &str, diagnos
     serde_json::json!({
       "host": requested_host,
       "port": requested_port,
-      "vpn_route_found": reached_vpn_route,
-      "reply_code": if reached_vpn_route { last_reply } else { SOCKS5_NETWORK_UNREACHABLE },
+      "vpn_interface_selected": true,
+      "reply_code": last_reply,
     }),
   );
-  send_reply(
-    &mut client,
-    if reached_vpn_route {
-      last_reply
-    } else {
-      SOCKS5_NETWORK_UNREACHABLE
-    },
-  )
-  .await?;
+  send_reply(&mut client, last_reply).await?;
   Ok(())
 }
 
@@ -434,51 +415,26 @@ async fn send_reply(client: &mut TcpStream, reply: u8) -> io::Result<()> {
     .await
 }
 
-fn best_wintun_route(destination: IpAddr, expected_alias: &str) -> io::Result<Option<u32>> {
-  let destination = match destination {
-    IpAddr::V4(address) => SOCKADDR_INET {
-      Ipv4: SOCKADDR_IN {
-        sin_family: AF_INET,
-        sin_addr: IN_ADDR {
-          S_un: IN_ADDR_0 {
-            S_addr: u32::from_ne_bytes(address.octets()),
-          },
-        },
-        ..Default::default()
-      },
-    },
-    IpAddr::V6(address) => SOCKADDR_INET {
-      Ipv6: SOCKADDR_IN6 {
-        sin6_family: AF_INET6,
-        sin6_addr: IN6_ADDR {
-          u: IN6_ADDR_0 { Byte: address.octets() },
-        },
-        ..Default::default()
-      },
-    },
-  };
-  let mut interface_index = 0_u32;
-  let result = unsafe {
-    GetBestInterfaceEx(
-      (&destination as *const SOCKADDR_INET).cast::<SOCKADDR>(),
-      &mut interface_index,
-    )
-  };
+fn interface_index_for_alias(expected_alias: &str) -> io::Result<u32> {
+  let mut table_pointer = std::ptr::null_mut::<MIB_IF_TABLE2>();
+  let result = unsafe { GetIfTable2(&mut table_pointer) };
   if result != 0 {
     return Err(io::Error::from_raw_os_error(result as i32));
+  }
+  if table_pointer.is_null() {
+    return Err(io::Error::new(io::ErrorKind::NotFound, "Windows returned no interface table"));
   }
 
-  let mut row = MIB_IF_ROW2 {
-    InterfaceIndex: interface_index,
-    ..Default::default()
-  };
-  let result = unsafe { GetIfEntry2(&mut row) };
-  if result != 0 {
-    return Err(io::Error::from_raw_os_error(result as i32));
-  }
-  let alias_length = row.Alias.iter().position(|unit| *unit == 0).unwrap_or(row.Alias.len());
-  let alias = String::from_utf16_lossy(&row.Alias[..alias_length]);
-  Ok(alias.eq_ignore_ascii_case(expected_alias).then_some(interface_index))
+  let table = unsafe { &*table_pointer };
+  let rows = unsafe { slice::from_raw_parts(table.Table.as_ptr(), table.NumEntries as usize) };
+  let interface_index = rows.iter().find_map(|row| {
+    let alias_length = row.Alias.iter().position(|unit| *unit == 0).unwrap_or(row.Alias.len());
+    let alias = String::from_utf16_lossy(&row.Alias[..alias_length]);
+    alias.eq_ignore_ascii_case(expected_alias).then_some(row.InterfaceIndex)
+  });
+  unsafe { FreeMibTable(table_pointer.cast()) };
+
+  interface_index.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "VPN interface was not found"))
 }
 
 fn pin_socket_to_interface(socket: &TcpSocket, interface_index: u32, ipv4: bool) -> io::Result<()> {
@@ -510,12 +466,8 @@ mod tests {
   use super::*;
 
   #[tokio::test]
-  async fn rejects_destinations_not_routed_through_the_vpn_interface() {
-    assert_eq!(
-      best_wintun_route(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), "not-a-vpn-interface").unwrap(),
-      None
-    );
-
+  async fn socks_proxy_does_not_open_when_the_vpn_interface_is_missing() {
+    assert!(interface_index_for_alias("not-a-vpn-interface").is_err());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {

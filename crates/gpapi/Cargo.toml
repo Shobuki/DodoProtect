@@ -70,7 +70,10 @@ os_info = { version = "3", default-features = false, optional = true }
 
 [target.'cfg(target_os="windows")'.dependencies]
 os_info = { version = "3", default-features = false }
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock", "Win32_Security_Authorization"] }
+aes = "0.9.3"
+cbc = "0.2.1"
+winreg = "0.56"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authentication_Identity", "Win32_Security_Authorization", "Win32_Security_Cryptography"] }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", features = ["fs", "signal", "process"], optional = true }

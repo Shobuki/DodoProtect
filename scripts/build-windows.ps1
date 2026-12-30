@@ -231,11 +231,13 @@ PowerShell session:
 
 Complete SAML sign-in in your browser and follow the terminal prompt. Keep the
 terminal open while connected. The tunnel applies routes and DNS settings
-provided by the portal to Windows. The preview can also start an optional SOCKS5
-listener at 127.0.0.1:1080. It accepts only destinations whose active route uses
-this session's Wintun interface and binds each outbound socket to that interface.
-Configure apps that support SOCKS5 to use this endpoint. This does not isolate
-Windows routing from other apps; portal route and DNS settings remain system-wide.
+provided by the portal to Windows. The preview also offers an individual route
+for Chrome. Enable it in Routing, copy the shortcut option, and add it to the
+Target field of your existing Chrome shortcut. Close all Chrome processes
+before relaunching; Chrome keeps using the same profile. Only Chrome launched
+with that option uses the route. Other Windows apps follow the selected routing
+mode, and the Chrome route does not change Windows routes or DNS. Destinations
+the VPN gateway cannot reach fail closed.
 Internal non-tunnel gateway sessions use the captured physical network and do not
 configure a Wintun interface. Windows route and resolver inspection uses the
 built-in PowerShell NetTCPIP and DnsClient cmdlets.
@@ -247,7 +249,7 @@ Each UI session writes a JSONL diagnostic log under
 %LOCALAPPDATA%\DodoProtect\logs. The UI shows the path and has an
 Open diagnostics folder button. Logs include UI/authentication/gateway events,
 gpclient and gpservice output, network-script outcomes, firewall-rule actions,
-and per-request SOCKS5 destination, result, and byte counts. They do not contain
+and Chrome route destinations, results, and byte counts. They do not contain
 packet contents and do not monitor unrelated Windows applications. Passwords,
 tokens, callback values, and one-time localhost sign-in URLs are redacted, but
 hostnames, IP addresses, usernames, and device details may appear; review logs
@@ -255,8 +257,9 @@ before sharing.
 If the window reports "Connected with network setup warning", inspect its output
 before relying on internal routes or DNS. Some Windows network configuration
 commands did not complete successfully.
-Use normal hostnames and ports in DBeaver or Termius for destinations reachable
-through the VPN routes. The portal may provide split routes or a default route.
+Database and SSH applications use the selected Windows routing mode. Add a
+destination IPv4 address under selected-host routing, or use the routes supplied
+by the portal. The portal may provide split routes or a default route.
 
 The preview starts gpservice.exe in brokered mode when you connect. gpservice
 provides the elevated VPN session while gpclient handles portal authentication
@@ -272,8 +275,8 @@ if their route changes. Portal mode uses portal-supplied routes, not necessarily
 all internet traffic. Open "New VPN window" in the primary window for additional
 independent connections. Only one window at a time may own portal routing/DNS;
 others can use selected hosts. Switch the owner to selected hosts or disconnect
-it before moving portal routing/DNS to another window. SOCKS5 ports are assigned
-per window, starting at 1080. Connected reports the VPN transport, not SSH health.
+it before moving portal routing/DNS to another window. The Chrome route uses a
+separate local port per window. Connected reports VPN transport, not SSH health.
 gpservice is launched on demand and is not installed with Windows Service
 Control Manager. This preview does not include the full private DodoProtect GUI.
 See bundled windows-build.md for current limitations and build instructions.

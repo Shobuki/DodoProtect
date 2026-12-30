@@ -2,6 +2,7 @@ use std::{
   ffi::{CStr, c_char, c_int, c_void},
   io,
   panic::{AssertUnwindSafe, catch_unwind},
+  time::Instant,
 };
 
 use crate::{NetworkConfiguration, Vpn};
@@ -72,7 +73,26 @@ pub(crate) unsafe extern "C" fn configure_network(
       .network_configuration_handler
       .as_ref()
       .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
-    handler(&configuration)
+    let started = Instant::now();
+    log::info!(
+      "Applying VPN network configuration: reason={}",
+      configuration.reason
+    );
+    let result = handler(&configuration);
+    match &result {
+      Ok(()) => log::info!(
+        "Applied VPN network configuration: reason={}, elapsed_ms={}",
+        configuration.reason,
+        started.elapsed().as_millis()
+      ),
+      Err(error) => log::warn!(
+        "VPN network configuration failed: reason={}, elapsed_ms={}: {}",
+        configuration.reason,
+        started.elapsed().as_millis(),
+        error
+      ),
+    }
+    result
   }));
   match result {
     Ok(Ok(())) => 0,
